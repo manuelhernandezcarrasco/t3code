@@ -41,10 +41,20 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
     layoutControls,
     ...tabs
   } = props;
-  const inlineSize = usePreviewPanelInlineSize({
+  const sharedSize = usePreviewPanelInlineSize({
     container: workspaceLayoutElement,
     widthStorageKey,
   });
+  // A canvas of full pages needs more room than a file or a diff, so it keeps its own width.
+  const canvasSize = usePreviewPanelInlineSize({
+    container: workspaceLayoutElement,
+    widthStorageKey: "t3code:design-canvas-width",
+    defaultWidth: typeof window === "undefined" ? 800 : Math.floor(window.innerWidth * 0.6),
+  });
+  const showsCanvas = tabs.surfaces.some(
+    (surface) => surface.kind === "design" && surface.id === tabs.activeSurfaceId,
+  );
+  const inlineSize = showsCanvas ? canvasSize : sharedSize;
   const previewState = useThreadPreviewState(threadRef);
   const resolvePreviewRuntimeTabId = (tabId: string) =>
     previewRuntimeTabId(threadRef, previewState.serverEpoch, tabId);

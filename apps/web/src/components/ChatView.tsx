@@ -2157,6 +2157,7 @@ export default function ChatView(props: ChatViewProps) {
     isGitRepo ||
     (activeProject?.trackedFolders?.length ?? 0) > 0 ||
     turnDiffSummaries.some((summary) => summary.repositories !== undefined);
+  const designAvailable = serverConfig?.environment.capabilities.designs === true;
   // Provider-native subagents cannot take messages; approvals and questions go to the top-level parent.
   const showProviderSubagentBar = isProviderSubagent;
   const composerMounted = !showProviderSubagentBar;
@@ -2904,6 +2905,7 @@ export default function ChatView(props: ChatViewProps) {
     : null;
   const {
     activateRightPanelSurfaceStable,
+    addDesignSurfaceStable,
     addDeviceSurfaceStable,
     addDiffSurfaceStable,
     addFilesSurfaceStable,
@@ -2934,6 +2936,7 @@ export default function ChatView(props: ChatViewProps) {
     isServerThread,
     embedded,
     diffAvailable,
+    designAvailable,
     browserAvailable,
     canOperatePreview,
     diffOpen,
@@ -5012,6 +5015,7 @@ export default function ChatView(props: ChatViewProps) {
           onDuplicateBrowser={duplicateBrowserSurfaceStable}
           onAddTerminal={addTerminalSurfaceStable}
           onAddDiff={addDiffSurfaceStable}
+          onAddDesign={designAvailable ? addDesignSurfaceStable : undefined}
           onAddFiles={addFilesSurfaceStable}
           onAddPullRequest={addPullRequestSurfaceStable}
           onAddPullRequests={addPullRequestsSurfaceStable}

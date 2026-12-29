@@ -19,6 +19,7 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
+import * as Struct from "effect/Struct";
 import type * as Types from "effect/Types";
 import * as AiError from "effect/ai/AiError";
 import * as McpProtocol from "effect/ai/McpProtocol";
@@ -51,6 +52,7 @@ import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as DeviceService from "../device/DeviceService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as DesignCanvas from "../designCanvas.ts";
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
 import * as MilestoneEvents from "../milestones/MilestoneEvents.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
@@ -137,6 +139,8 @@ import {
 import * as HtmlHandlers from "./toolkits/html/handlers.ts";
 import { MessageToolkit } from "./toolkits/message/tools.ts";
 import * as MessageHandlers from "./toolkits/message/handlers.ts";
+import * as DesignHandlers from "./toolkits/design/handlers.ts";
+import { DesignReadTool, DesignReadToolkit, DesignToolkit } from "./toolkits/design/tools.ts";
 import { HtmlPreviewTool, HtmlPreviewToolkit, HtmlRenderToolkit } from "./toolkits/html/tools.ts";
 import { MCP_HTTP_PATH } from "../httpCors.ts";
 import { requestUrl } from "../requestUrl.ts";
@@ -996,7 +1000,8 @@ const registerPreviewSnapshot = Effect.fn("McpHttpServer.registerPreviewSnapshot
 });
 
 interface ImageToolResult {
-  readonly screenshot: {
+  /** Absent when a tool could answer without its picture. */
+  readonly screenshot?: {
     readonly mimeType: "image/png";
     readonly data: string;
     readonly width: number;
@@ -1101,6 +1106,15 @@ const registerImageTool = Effect.fn("McpHttpServer.registerImageTool")(function*
             onFailure: imageToolFailure(tool.name, operation, failureText),
             onSuccess: ({ encodedResult }) => {
               const { screenshot, ...rest } = encodedResult as ImageToolResult;
+              if (screenshot === undefined) {
+                return Effect.succeed(
+                  new McpSchema.CallToolResult({
+                    isError: false,
+                    structuredContent: rest,
+                    content: [{ type: "text", text: JSON.stringify(rest) }],
+                  }),
+                );
+              }
               const metadata = {
                 ...rest,
                 screenshot: {
@@ -1192,6 +1206,31 @@ const registerHtmlPreview = Effect.fn("McpHttpServer.registerHtmlPreview")(funct
       isOrchestratorMcpFailure(error) || AiError.isAiError(error)
         ? error.message
         : "HTML preview failed.",
+  );
+});
+
+const registerDesignRead = Effect.fn("McpHttpServer.registerDesignRead")(function* () {
+  const htmlRender = yield* HtmlRender.HtmlRender;
+  const designs = yield* DesignCanvas.DesignCanvasService;
+  const threads = yield* ThreadManagementService.ThreadManagementService;
+  const built = yield* decodeAsAdvertised(DesignReadToolkit);
+  yield* registerImageTool(
+    DesignReadTool,
+    (payload) =>
+      built
+        .handle("design_read", payload)
+        .pipe(Stream.unwrap, Stream.run(Sink.last()), Effect.flatMap(Effect.fromOption)),
+    (effect) =>
+      effect.pipe(
+        Effect.provideService(HtmlRender.HtmlRender, htmlRender),
+        Effect.provideService(DesignCanvas.DesignCanvasService, designs),
+        Effect.provideService(ThreadManagementService.ThreadManagementService, threads),
+      ),
+    "read",
+    (error) =>
+      isOrchestratorMcpFailure(error) || AiError.isAiError(error)
+        ? error.message
+        : "Reading the design failed.",
   );
 });
 
@@ -1431,6 +1470,7 @@ const SCREENSHOT_TOOLS: ReadonlySet<string> = new Set([
   "preview_snapshot",
   "device_screenshot",
   "html_preview",
+  "design_read",
 ]);
 
 /** A screenshot tool's images and details, in the shape an MCP result takes on a tool item. */
@@ -1445,8 +1485,9 @@ function screenshotToolOutput(result: unknown): Record<string, unknown> | undefi
       ? [{ type: "image", mimeType: block.mimeType, data }]
       : [];
   });
+  // A design's page is for the agent; the thread would store and send all of it.
   const details = Predicate.isObject(result.structuredContent)
-    ? (result.structuredContent as Record<string, unknown>)
+    ? Struct.omit(result.structuredContent as Record<string, unknown>, ["html"])
     : undefined;
   if (images.length === 0) return details;
   return {
@@ -1682,6 +1723,11 @@ export const layerHtmlToolkit = Layer.mergeAll(
   imageToolRegistration(registerHtmlPreview(), HtmlHandlers.layerPreview),
 ).pipe(Layer.provide(HtmlRender.layer));
 
+const layerDesignToolkit = Layer.mergeAll(
+  servedToolkitRegistration(DesignToolkit, DesignHandlers.layer),
+  imageToolRegistration(registerDesignRead(), DesignHandlers.layerRead),
+).pipe(Layer.provide(HtmlRender.layer));
+
 const layerPreviewStandardToolkitRegistration = servedToolkitRegistration(
   PreviewStandardToolkit,
   PreviewHandlers.layerStandard,
@@ -1828,6 +1874,7 @@ export const layerTools = Layer.mergeAll(
   layerIssuesToolkit,
   layerDeviceToolkit,
   layerHtmlToolkit,
+  layerDesignToolkit,
   layerMessageToolkit,
 );
 

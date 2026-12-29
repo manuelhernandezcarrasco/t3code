@@ -499,6 +499,13 @@ import {
   ScheduledTaskMutationResult,
 } from "./scheduledTask.ts";
 import {
+  DesignCanvas,
+  DesignCanvasInput,
+  DesignError,
+  DesignUpdateInput,
+  DesignUpdateResult,
+} from "./design.ts";
+import {
   HomeWidgetApplyEditsInput,
   HomeWidgetApplyEditsResult,
   HomeWidgetDeleteInput,
@@ -724,6 +731,8 @@ export const WS_METHODS = {
   workflowsDeleteDefinition: "workflows.deleteDefinition",
 
   scheduledTasksSubscribe: "scheduledTasks.subscribe",
+  designsSubscribe: "designs.subscribe",
+  designsUpdate: "designs.update",
   homeWidgetsSubscribe: "homeWidgets.subscribe",
   homeWidgetsDelete: "homeWidgets.delete",
   homeWidgetsApplyEdits: "homeWidgets.applyEdits",
@@ -2727,6 +2736,19 @@ const WsScheduledTasksRotateWebhookTokenRpc = Rpc.make(
   },
 );
 
+const WsDesignsSubscribeRpc = Rpc.make(WS_METHODS.designsSubscribe, {
+  payload: DesignCanvasInput,
+  success: DesignCanvas,
+  error: Schema.Union([DesignError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+const WsDesignsUpdateRpc = Rpc.make(WS_METHODS.designsUpdate, {
+  payload: DesignUpdateInput,
+  success: DesignUpdateResult,
+  error: Schema.Union([DesignError, EnvironmentAuthorizationError]),
+});
+
 const WsHomeWidgetsSubscribeRpc = Rpc.make(WS_METHODS.homeWidgetsSubscribe, {
   payload: HomeWidgetListInput,
   success: HomeWidgetListResult,
@@ -2916,6 +2938,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsWorkflowsSaveDefinitionRpc,
   WsWorkflowsDeleteDefinitionRpc,
   WsScheduledTasksSubscribeRpc,
+  WsDesignsSubscribeRpc,
+  WsDesignsUpdateRpc,
   WsHomeWidgetsSubscribeRpc,
   WsHomeWidgetsDeleteRpc,
   WsHomeWidgetsApplyEditsRpc,

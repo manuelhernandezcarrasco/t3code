@@ -92,7 +92,11 @@ export function normalizePlanMarkdownForExport(planMarkdown: string): string {
 }
 
 export function downloadPlanAsTextFile(filename: string, contents: string): void {
-  const blob = new Blob([contents], { type: "text/markdown;charset=utf-8" });
+  downloadTextFile(filename, contents, "text/markdown");
+}
+
+export function downloadTextFile(filename: string, contents: string, type: string): void {
+  const blob = new Blob([contents], { type: `${type};charset=utf-8` });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = url;

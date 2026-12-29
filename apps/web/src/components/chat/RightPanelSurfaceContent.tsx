@@ -44,6 +44,9 @@ import {
 const PreviewPanel = lazyPanel(async () => ({
   default: (await import("../preview/PreviewPanel")).PreviewPanel,
 }));
+const DesignPanel = lazyPanel(async () => ({
+  default: (await import("../design/DesignPanel")).DesignPanel,
+}));
 const DiffPanel = lazyPanel(() => import("../DiffPanel"));
 const DevicePanel = lazyPanel(async () => ({
   default: (await import("../device/DevicePanel")).DevicePanel,
@@ -285,6 +288,18 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
             composerDraftTarget={props.composerDraftTarget}
             workspaceMutationId={props.workspaceRevision}
             visible={visible}
+          />
+        </Suspense>
+      );
+    case "design":
+      return (
+        <Suspense fallback={null}>
+          <DesignPanel
+            key={scopedThreadKey(threadRef)}
+            threadRef={threadRef}
+            serverThreadRef={props.serverThreadRef}
+            composerDraftTarget={props.composerDraftTarget}
+            onSendAnnotation={props.onSendAnnotation}
           />
         </Suspense>
       );

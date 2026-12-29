@@ -76,6 +76,7 @@ import {
   CornerLeftUpIcon,
   FileSearchIcon,
   FolderGit2Icon,
+  FrameIcon,
   FolderIcon,
   FolderPlusIcon,
   MessageSquareDashedIcon,
@@ -1803,6 +1804,21 @@ function OpenCommandPaletteDialog(props: {
       icon: <BotIcon className={ITEM_ICON_CLASS} />,
       run: async () => {
         useRightPanelStore.getState().open(threadRef, "subagents");
+      },
+    });
+  }
+
+  if (activeThread != null && activeThreadServerConfig?.environment.capabilities.designs === true) {
+    const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
+    actionItems.push({
+      kind: "action",
+      value: "action:open-design-canvas",
+      searchTerms: ["design", "canvas", "mockup", "prototype", "ui", "variations", "panel"],
+      title: gt`Open design canvas`,
+      icon: <FrameIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "design.toggle",
+      run: async () => {
+        useRightPanelStore.getState().open(threadRef, "design");
       },
     });
   }

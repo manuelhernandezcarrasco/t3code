@@ -59,6 +59,7 @@ interface RightPanelActionsInput {
   readonly embedded: boolean;
   /** The thread has a diff to show: a Git folder, or turns that changed tracked repositories. */
   readonly diffAvailable: boolean;
+  readonly designAvailable: boolean;
   readonly browserAvailable: boolean;
   readonly canOperatePreview: boolean;
   readonly diffOpen: boolean;
@@ -99,6 +100,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     isServerThread,
     embedded,
     diffAvailable,
+    designAvailable,
     browserAvailable,
     canOperatePreview,
     diffOpen,
@@ -171,6 +173,11 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     addDiffSurface();
   };
   const openChangesFromThreadPanelStable = useStableCallback(openChangesFromThreadPanel);
+  const addDesignSurface = () => {
+    if (!activeThreadRef || !designAvailable) return;
+    useRightPanelStore.getState().open(activeThreadRef, "design");
+  };
+  const addDesignSurfaceStable = useStableCallback(addDesignSurface);
   const addFilesSurface = () => {
     if (!activeThreadRef || !activeProject) return;
     useRightPanelStore.getState().open(activeThreadRef, "files");
@@ -364,11 +371,17 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     },
     "threadPanel.toggle": () => toggleThreadPanel(),
     "diff.toggle": () => onToggleDiff(),
+    "design.toggle": () => {
+      if (!activeThreadRef || !designAvailable) return false;
+      if (rightPanelOpen && activeRightPanelSurface?.kind === "design") closePreviewPanel();
+      else addDesignSurface();
+    },
   } satisfies ChatShortcutCommands;
 
   return {
     shortcuts,
     activateRightPanelSurfaceStable,
+    addDesignSurfaceStable,
     addDeviceSurfaceStable,
     addDiffSurfaceStable,
     addFilesSurfaceStable,

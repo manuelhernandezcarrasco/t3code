@@ -291,18 +291,21 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
           />
         </Suspense>
       );
-    case "design":
+    case "design": {
+      const { projectId } = props.files;
+      if (projectId === undefined) return null;
       return (
         <Suspense fallback={null}>
           <DesignPanel
-            key={scopedThreadKey(threadRef)}
+            key={`${scopedThreadKey(threadRef)}:${projectId}`}
             threadRef={threadRef}
-            serverThreadRef={props.serverThreadRef}
+            projectId={projectId}
             composerDraftTarget={props.composerDraftTarget}
             onSendAnnotation={props.onSendAnnotation}
           />
         </Suspense>
       );
+    }
     case "pull-request": {
       const pullRequest = props.pullRequest;
       if (!pullRequest.capabilityKnown) return <PullRequestDetailGhost />;

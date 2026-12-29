@@ -12,6 +12,7 @@ import {
 export function createDesignEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
 ) {
+  const scheduler = createAtomCommandScheduler();
   return {
     canvas: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:designs:canvas",
@@ -20,12 +21,27 @@ export function createDesignEnvironmentAtoms<R, E>(
     update: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:designs:update",
       tag: WS_METHODS.designsUpdate,
-      scheduler: createAtomCommandScheduler(),
+      scheduler,
       // Moves of one canvas land in the order they were made.
       concurrency: {
         mode: "serial" as const,
-        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.threadId]),
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.projectId]),
       },
+    }),
+    create: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:designs:create",
+      tag: WS_METHODS.designsCreate,
+      scheduler,
+    }),
+    capture: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:designs:capture",
+      tag: WS_METHODS.designsCapture,
+      scheduler,
+    }),
+    assign: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:designs:assign",
+      tag: WS_METHODS.designsAssign,
+      scheduler,
     }),
   };
 }

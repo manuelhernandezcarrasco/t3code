@@ -2,6 +2,7 @@
 
 import { PROVIDER_SEND_TURN_MAX_FILE_BYTES } from "@t3tools/contracts/chatAttachment";
 import type { BrowserRecordingFrameRate } from "@t3tools/contracts/preview";
+import { DesignTokens } from "@t3tools/contracts/design";
 import type {
   PreviewAutomationClickInput,
   PreviewAutomationConsoleEntry,
@@ -211,6 +212,8 @@ const targetPoint = async (
 };
 
 const SNAPSHOT_SCRIPT = rawAsset("preview/snapshot.raw.js");
+const CAPTURE_SCRIPT = rawAsset("preview/capturePage.raw.js");
+const CAPTURE_WORLD = "t3-page-capture";
 
 const MASKED_VALUE = "••••••••";
 
@@ -625,6 +628,39 @@ const readPageMetrics = async (cdp: CDPSession) => {
   throw new Error(
     "The page's zoom kept changing while the snapshot read its size. Try the snapshot again.",
   );
+};
+
+const decodeCapture = Schema.decodeUnknownPromise(
+  Schema.Struct({
+    html: Schema.String,
+    title: Schema.String,
+    url: Schema.String,
+    width: Schema.Int,
+    height: Schema.Int,
+    tokens: DesignTokens,
+  }),
+);
+export type PageCapture = Awaited<ReturnType<typeof decodeCapture>>;
+
+export const capturePage = async (cdp: CDPSession): Promise<PageCapture> => {
+  const { frameTree } = await cdp.send("Page.getFrameTree");
+  if (!/^(?:https?|file):/i.test(frameTree.frame.url)) {
+    throw new Error("Open a page of your app first.");
+  }
+  const { executionContextId } = await cdp.send("Page.createIsolatedWorld", {
+    frameId: frameTree.frame.id,
+    worldName: CAPTURE_WORLD,
+  });
+  const { result, exceptionDetails } = await cdp.send("Runtime.evaluate", {
+    expression: CAPTURE_SCRIPT,
+    contextId: executionContextId,
+    awaitPromise: true,
+    returnByValue: true,
+  });
+  if (exceptionDetails) {
+    throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
+  }
+  return decodeCapture(result.value);
 };
 
 /** Runs in the page's own isolated world, as the server has no image library. */

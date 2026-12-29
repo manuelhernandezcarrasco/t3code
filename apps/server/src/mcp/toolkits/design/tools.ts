@@ -2,9 +2,11 @@ import { DesignId } from "@t3tools/contracts/baseSchemas";
 import {
   Design,
   DESIGN_MAX_CHANGES,
+  DesignAgent,
   DesignChange,
   DesignGroup,
   DesignTitle,
+  DesignTokens,
   DesignWidth,
 } from "@t3tools/contracts/design";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
@@ -15,8 +17,10 @@ import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
 
 import * as DesignCanvas from "../../../designCanvas.ts";
+import * as DesignPages from "../../../designPages.ts";
 import * as HtmlRender from "../../../htmlRender/HtmlRender.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as PreviewManager from "../../../preview/Manager.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 /** What an agent can pass as `html`, and so also the most it is given back that way. */
@@ -45,10 +49,10 @@ const DesignSummary = Schema.Struct({
 const DesignPutTool = Tool.make(DESIGN_PUT_TOOL_NAME, {
   ...shared,
   description: [
-    "Draw a UI design on this thread's design canvas, where the user compares designs side by side before anything is built. Call it once per screen or option.",
-    "Without `id`, adds a design. With `id`, saves a new revision in place; a comment on page `t3-design:<id>` is about that design.",
+    "Draw a UI design on the project's design canvas, which the user and other agents share. Call it once per screen or option.",
+    "Without `id`, adds a design. With `id`, saves a new revision in place; a comment on page `t3-design:<id>` is about that design. Revise only designs you were asked about or drew; others may belong to another agent.",
     "Give options for the same screen one `group`, and make them differ in layout, type and mood, not only color.",
-    "The page is a full HTML document with inline CSS that sets its own background, fonts and colors, and real copy instead of placeholders. When the project has a UI, match its tokens and components. Local images as absolute paths are inlined in full-access threads; other relative paths do not load.",
+    "The page is a full HTML document with inline CSS that sets its own background, fonts and colors, and real copy instead of placeholders. When design_list returns a `system`, use its colors, type and shapes; else match the project's own UI. Local images as absolute paths are inlined in full-access threads; other relative paths do not load.",
     "Lay it out fluidly, as the user can resize the frame. The frame is as tall as the page: vh and its variants are rejected, so size heroes and phone screens in px.",
     "Do not describe the design in your reply; the user sees it.",
   ].join(" "),
@@ -90,13 +94,37 @@ const DesignPutTool = Tool.make(DESIGN_PUT_TOOL_NAME, {
 const DesignListTool = Tool.make("design_list", {
   ...shared,
   description:
-    "List the designs on this thread's canvas, with ids, groups, positions and which ones the user starred.",
-  success: Schema.Struct({ designs: Schema.Array(DesignSummary) }),
+    "List the designs on the project's canvas (`capturedFrom` marks screens saved from the running app), the design `system` those screens use, and which threads work on which designs.",
+  success: Schema.Struct({
+    designs: Schema.Array(DesignSummary),
+    agents: Schema.Array(DesignAgent),
+    system: Schema.NullOr(DesignTokens),
+  }),
 })
   .annotate(Tool.Title, "List designs")
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const DesignCaptureTool = Tool.make("design_capture", {
+  ...shared,
+  dependencies: [...shared.dependencies, DesignPages.DesignPages, PreviewManager.PreviewManager],
+  description:
+    "Save the page your preview browser shows to the design canvas, as an editable copy with its real styles. Open the running app with preview_open first, at the width to save.",
+  parameters: Schema.Struct({
+    title: DesignTitle,
+    group: Schema.optionalKey(DesignGroup),
+    tabId: Schema.optionalKey(
+      Schema.String.annotate({ description: "Default: the tab used last." }),
+    ),
+  }),
+  success: Schema.Struct({ design: DesignSummary }),
+})
+  .annotate(Tool.Title, "Save a screen as a design")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 export const DesignReadTool = Tool.make("design_read", {
@@ -135,7 +163,7 @@ export const DesignReadTool = Tool.make("design_read", {
 const DesignUpdateTool = Tool.make("design_update", {
   ...shared,
   description:
-    "Arrange this thread's canvas without redrawing: move, resize, rename, regroup, star, show an older revision, delete or restore designs. Delete only when the user asks.",
+    "Arrange the project's canvas without redrawing: move, resize, rename, regroup, star, show an older revision, delete or restore designs. Delete only when the user asks.",
   parameters: Schema.Struct({
     changes: Schema.Array(DesignChange).check(
       Schema.isMinLength(1),
@@ -148,5 +176,10 @@ const DesignUpdateTool = Tool.make("design_update", {
   .annotate(Tool.Destructive, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
-export const DesignToolkit = Toolkit.make(DesignPutTool, DesignListTool, DesignUpdateTool);
+export const DesignToolkit = Toolkit.make(
+  DesignPutTool,
+  DesignCaptureTool,
+  DesignListTool,
+  DesignUpdateTool,
+);
 export const DesignReadToolkit = Toolkit.make(DesignReadTool);

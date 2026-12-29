@@ -6,6 +6,7 @@ import {
   MessageCirclePlusIcon,
   MinusIcon,
   MousePointer2Icon,
+  PanelsTopLeftIcon,
   PlayIcon,
   PlusIcon,
   SquarePlusIcon,
@@ -49,6 +50,7 @@ export function DesignToolbar(props: {
   readonly onFit: () => void;
   readonly onTidy: () => void;
   readonly onNew: () => void;
+  readonly onOpenWorkspace?: (() => void) | undefined;
 }) {
   const gt = useGT();
   const percent = useStore(props.viewport, ({ zoom }) => Math.round(zoom * 100));
@@ -187,6 +189,21 @@ export function DesignToolbar(props: {
           </Button>
         }
       />
+      {props.onOpenWorkspace === undefined ? null : (
+        <Hint
+          label={gt`Open in T3 Design`}
+          trigger={
+            <Button
+              aria-label={gt`Open in T3 Design`}
+              size="icon-sm"
+              variant="ghost"
+              onClick={props.onOpenWorkspace}
+            >
+              <PanelsTopLeftIcon />
+            </Button>
+          }
+        />
+      )}
     </div>
   );
 }

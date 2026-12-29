@@ -1,11 +1,12 @@
-import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { DESIGN_DEVICES } from "@t3tools/shared/design";
 import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
+import { useLocation } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 import { FrameIcon } from "lucide-react";
 
 import { rightPanelHostRef, useRightPanelStore } from "~/rightPanelStore";
+import { useThreadWorkspace } from "~/state/entities";
 import { textDirection } from "~/textDirection";
 
 import { DesignPage } from "./DesignPage";
@@ -25,10 +26,16 @@ export function DesignTimelineCard(props: {
   const gt = useGT();
   const { attachmentId, title, designWidth: pageWidth = DESIGN_DEVICES.desktop } = props.htmlRender;
   const scale = PREVIEW_WIDTH / pageWidth;
+  const projectId = useThreadWorkspace(props.threadRef)?.projectId;
+  const onCanvas = useLocation({ select: ({ pathname }) => pathname === "/design" });
   const open = () => {
-    const host = rightPanelHostRef(props.threadRef);
-    designViewportStore(scopedThreadKey(host)).setState({ reveal: props.designId });
-    useRightPanelStore.getState().open(host, "design");
+    if (projectId === undefined) return;
+    designViewportStore(props.threadRef.environmentId, projectId).setState({
+      reveal: [props.designId],
+    });
+    if (!onCanvas) {
+      useRightPanelStore.getState().open(rightPanelHostRef(props.threadRef), "design");
+    }
   };
   return (
     <div className="px-1">

@@ -182,6 +182,7 @@ import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.t
 import * as ServerConfig from "./config.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as DesignCanvas from "./designCanvas.ts";
+import * as DesignPages from "./designPages.ts";
 import * as HomeWidgets from "./homeWidgets.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
@@ -3491,6 +3492,7 @@ const layerWsRpc = (
         const providerSessionManager = yield* ProviderSessionManager.ProviderSessionManagerV2;
         const scheduledTasks = yield* ScheduledTasks.ScheduledTaskService;
         const designs = yield* DesignCanvas.DesignCanvasService;
+        const designPages = yield* DesignPages.DesignPages;
         const homeWidgets = yield* HomeWidgets.HomeWidgetService;
         const workflows = yield* Workflows.Workflows;
         const workflowDefinitions = yield* WorkflowRuntime.WorkflowDefinitions;
@@ -4084,8 +4086,14 @@ const layerWsRpc = (
             Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
               Effect.andThen(scheduledTasks.setEnabled(input)),
             ),
-          [WS_METHODS.designsSubscribe]: ({ threadId }) => designs.subscribe(threadId),
-          [WS_METHODS.designsUpdate]: ({ threadId, changes }) => designs.update(threadId, changes),
+          [WS_METHODS.designsSubscribe]: ({ projectId }) => designs.subscribe(projectId),
+          [WS_METHODS.designsUpdate]: ({ projectId, changes }) =>
+            designs.update(projectId, changes),
+          [WS_METHODS.designsCreate]: (input) =>
+            designPages.create(input).pipe(Effect.map((design) => ({ design }))),
+          [WS_METHODS.designsCapture]: (input) =>
+            designPages.capture(input).pipe(Effect.map((design) => ({ design }))),
+          [WS_METHODS.designsAssign]: (input) => designs.assign(input),
           [WS_METHODS.homeWidgetsSubscribe]: (_input) => homeWidgets.subscribeList(),
           [WS_METHODS.homeWidgetsApplyEdits]: (input) =>
             Effect.annotateCurrentSpan({ "home_widget.id": input.id }).pipe(
@@ -5318,6 +5326,7 @@ export const makeWsRoute = <E, R>(
 export const layer = Layer.unwrap(
   Effect.gen(function* () {
     const serverBrowser = yield* ServerBrowser.ServerBrowser;
+    const designPages = yield* DesignPages.DesignPages;
     const serverSelfUpdate = yield* ServerSelfUpdate.ServerSelfUpdate;
     const refusedUpdates = yield* ServerSelfUpdate.RefusedUpdates;
     const providerMaintenanceRunner = yield* ProviderMaintenanceRunner.ProviderMaintenanceRunner;
@@ -5381,6 +5390,7 @@ export const layer = Layer.unwrap(
               Layer.provide(Layer.succeed(PeerLinks.PeerLinks, peerLinks)),
               Layer.provide(Layer.succeed(PeerLinkRequests.PeerLinkRequests, peerLinkRequests)),
               Layer.provide(Layer.succeed(PeerThreadRelay.PeerThreadRelay, peerThreadRelay)),
+              Layer.provide(Layer.succeed(DesignPages.DesignPages, designPages)),
               Layer.provide(Layer.succeed(PeerClientPairing.PeerClientPairing, peerClientPairing)),
               Layer.provide(Layer.succeed(ThreadHandoff.ThreadHandoff, threadHandoff)),
               Layer.provide(

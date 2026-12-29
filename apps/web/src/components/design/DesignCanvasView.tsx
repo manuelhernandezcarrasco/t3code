@@ -24,6 +24,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
+  type ReactNode,
   useLayoutEffect,
   useRef,
   useState,
@@ -48,7 +49,8 @@ import { DesignFrame } from "./DesignFrame";
 import { readDesignPage } from "./designPageSource";
 import { DesignRequestBar } from "./DesignRequestBar";
 import { DesignToolbar, type DesignTool } from "./DesignToolbar";
-import type { DesignViewportStore } from "./designViewportStore";
+import type { DesignViewportState, DesignViewportStore } from "./designViewportStore";
+import type { DesignAgentView } from "./useDesignAgents";
 
 interface Point {
   readonly x: number;
@@ -88,6 +90,9 @@ const LABEL_ZOOM = 0.15;
 const DOT_SPACING = 24;
 const FIT_INSET = { x: 32, top: 56, bottom: 72 };
 const SELECTION_INSET = { x: 32, top: 56, bottom: 232 };
+/** Keeps designs clear of the agents list, where there is room beside it. */
+const AGENTS_WIDTH = 240;
+const AGENTS_INSET_MIN_WIDTH = 640;
 
 const TOOL_KEYS: Readonly<Record<string, DesignTool>> = {
   v: "select",
@@ -102,6 +107,8 @@ const ARROWS: Readonly<Record<string, Point>> = {
   ArrowDown: { x: 0, y: 1 },
 };
 
+const NO_AGENTS: ReadonlyArray<DesignAgentView> = [];
+
 const gap = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
 
 const boxBetween = (a: Point, b: Point): Box => ({
@@ -114,6 +121,7 @@ const boxBetween = (a: Point, b: Point): Box => ({
 type MenuAction =
   | "zoom"
   | "rename"
+  | "duplicate"
   | "copy-reference"
   | "copy-html"
   | "download"
@@ -132,19 +140,30 @@ export function DesignCanvasView(props: {
     designs: ReadonlyArray<Design>,
     element: DesignElement | null,
     comment: string,
-  ) => void;
+  ) => void | Promise<boolean>;
   readonly onVariations: (
     design: Design,
     options: { readonly count: number; readonly delegate: boolean; readonly direction: string },
   ) => void;
   readonly onBuild: (designs: ReadonlyArray<Design>, note: string) => void;
   readonly onNew: () => void;
+  readonly onOpenWorkspace?: () => void;
+  /** T3 Design, where the canvas is the page and requests need no chat beside it. */
+  readonly workspace?: {
+    readonly agents: ReadonlyArray<DesignAgentView>;
+    /** Who a request about these designs goes to. */
+    readonly askControls: (designs: ReadonlyArray<Design>) => ReactNode;
+    readonly onDuplicate: (design: Design) => void;
+    /** Shows until there is a design. */
+    readonly empty: ReactNode;
+  };
 }) {
   const gt = useGT();
   const messages = useMessages();
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
-  const { canEdit, designs, viewport, onChange } = props;
+  const { canEdit, designs, viewport, onChange, workspace } = props;
   const surfaceRef = useRef<HTMLDivElement>(null);
+  const askRef = useRef<HTMLTextAreaElement>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [tool, setTool] = useState<DesignTool>("select");
   const [spaceHeld, setSpaceHeld] = useState(false);
@@ -185,15 +204,20 @@ export function DesignCanvasView(props: {
       : null;
   const panning = tool === "hand" || spaceHeld;
 
-  const setViewport = (next: DesignViewport, fitted = false) =>
+  const setViewport = (next: DesignViewport, fitted: DesignViewportState["fitted"] = false) =>
     viewport.setState({ x: next.x, y: next.y, zoom: next.zoom, fitted });
   const fit = (ids?: ReadonlyArray<string>) => {
+    const inset = ids === undefined && workspace === undefined ? FIT_INSET : SELECTION_INSET;
+    const besideAgents =
+      workspace !== undefined && workspace.agents.length > 0 && size.width >= AGENTS_INSET_MIN_WIDTH
+        ? AGENTS_WIDTH
+        : 0;
     const next = fitDesignViewport(
       ids === undefined ? placed : placed.filter(({ id }) => ids.includes(id)),
-      size,
-      ids === undefined ? FIT_INSET : SELECTION_INSET,
+      { width: size.width - besideAgents, height: size.height },
+      inset,
     );
-    if (next !== null) setViewport(next, ids === undefined);
+    if (next !== null) setViewport({ ...next, x: next.x + besideAgents }, ids ?? true);
   };
   const middle = { x: size.width / 2, y: size.height / 2 };
   const zoomBy = (factor: number, at: Point = middle) => {
@@ -230,15 +254,20 @@ export function DesignCanvasView(props: {
     placed.map(({ x, y, width, height }) => [x, y, width, height]),
   ]);
   const reveal = useStore(viewport, (state) => state.reveal);
-  const fitIfFollowing = useStableCallback((_bounds: string, reveal: string | null) => {
-    if (size.width > 0 && reveal !== null && designs.some(({ id }) => id === reveal)) {
-      select([reveal]);
-      fit([reveal]);
-      viewport.setState({ reveal: null });
-      return;
-    }
-    if (viewport.getState().fitted && gesture.current === null) fit();
-  });
+  const fitIfFollowing = useStableCallback(
+    (_bounds: string, reveal: ReadonlyArray<string> | null) => {
+      const revealed = designs.filter(({ id }) => reveal?.includes(id)).map(({ id }) => id);
+      if (size.width > 0 && reveal !== null && revealed.length === reveal.length) {
+        select(revealed);
+        fit(revealed);
+        viewport.setState({ reveal: null });
+        if (workspace !== undefined) askRef.current?.focus({ preventScroll: true });
+        return;
+      }
+      const { fitted } = viewport.getState();
+      if (fitted !== false && gesture.current === null) fit(fitted === true ? undefined : fitted);
+    },
+  );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- writes the external viewport store when the panel or the designs change size
   useLayoutEffect(() => fitIfFollowing(boundsKey, reveal), [boundsKey, reveal, fitIfFollowing]);
 
@@ -355,6 +384,9 @@ export function DesignCanvasView(props: {
                   },
                 ]
               : []),
+            ...(canEdit && workspace !== undefined
+              ? [{ id: "duplicate" as const, label: gt`Duplicate` }]
+              : []),
             { id: "copy-html" as const, label: gt`Copy HTML`, separatorBefore: true },
             { id: "download" as const, label: gt`Download HTML` },
           ]
@@ -382,6 +414,8 @@ export function DesignCanvasView(props: {
         return fit(targets.map(({ id }) => id));
       case "rename":
         return setRenaming(design.id);
+      case "duplicate":
+        return workspace?.onDuplicate(design);
       case "copy-reference":
         return void writeTextToClipboard(
           targets.map(({ id, title }) => `${title} (${designPageUrl(id)})`).join("\n"),
@@ -565,6 +599,10 @@ export function DesignCanvasView(props: {
     if (event.nativeEvent.isComposing || event.altKey) return false;
     const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
     if (event.metaKey || event.ctrlKey) {
+      if (key === "d" && canEdit && workspace !== undefined && selected.length === 1) {
+        workspace.onDuplicate(selected[0]!);
+        return true;
+      }
       if (key !== "a") return false;
       select(designs.map(({ id }) => id));
       return true;
@@ -745,17 +783,6 @@ export function DesignCanvasView(props: {
           ref={attachWorld}
           className="group/canvas absolute top-0 left-0 size-0 origin-top-left"
         >
-          {designRows(placed).map((row) => (
-            <div key={row.group} className="absolute" style={{ left: row.x, top: row.y }}>
-              <span
-                className="absolute bottom-0 left-0 origin-bottom-left whitespace-nowrap pb-7 font-semibold text-foreground text-sm"
-                style={{ transform: "scale(var(--design-scale))" }}
-                dir={textDirection(row.group)}
-              >
-                {row.group}
-              </span>
-            </div>
-          ))}
           {placed.map(({ design, x, y, width, height }) => (
             <DesignFrame
               key={design.id}
@@ -777,7 +804,26 @@ export function DesignCanvasView(props: {
               onRename={onRename}
               onHeight={onHeight}
               onEscape={onEscape}
+              agents={
+                workspace?.agents.filter(({ designIds }) => designIds.includes(design.id)) ??
+                NO_AGENTS
+              }
             />
+          ))}
+          {designRows(placed).map((row) => (
+            <div
+              key={row.group}
+              className="pointer-events-none absolute"
+              style={{ left: row.x, top: row.y }}
+            >
+              <span
+                className="absolute bottom-0 left-0 origin-bottom-left whitespace-nowrap pb-7 font-semibold text-foreground text-sm group-data-far/canvas:pb-1"
+                style={{ transform: "scale(var(--design-scale))" }}
+                dir={textDirection(row.group)}
+              >
+                {row.group}
+              </span>
+            </div>
           ))}
           {marquee === null ? null : (
             <div
@@ -793,10 +839,26 @@ export function DesignCanvasView(props: {
           )}
         </div>
       </div>
+      {designs.length === 0 && workspace !== undefined ? (
+        <div className="absolute inset-x-0 top-0 bottom-56 flex flex-col overflow-y-auto">
+          {workspace.empty}
+        </div>
+      ) : null}
       <div className="@container pointer-events-none absolute inset-x-0 bottom-0 flex flex-col items-center gap-2 p-3 *:pointer-events-auto">
-        {canEdit && selected.length > 0 && moving === null && resizing === null ? (
+        {canEdit &&
+        (workspace !== undefined ||
+          (selected.length > 0 && moving === null && resizing === null)) ? (
           <DesignRequestBar
-            key={selected.length === 1 ? selected[0]!.id : "several"}
+            // What is typed on T3 Design stays while the user picks what it is about.
+            key={
+              workspace !== undefined
+                ? "canvas"
+                : selected.length === 1
+                  ? selected[0]!.id
+                  : "several"
+            }
+            inputRef={askRef}
+            askControls={workspace?.askControls(selected)}
             designs={selected}
             element={pickedHere?.element ?? null}
             onSend={(comment) => props.onComment(selected, pickedHere?.element ?? null, comment)}
@@ -831,6 +893,7 @@ export function DesignCanvasView(props: {
           onFit={() => fit()}
           onTidy={tidy}
           onNew={props.onNew}
+          onOpenWorkspace={props.onOpenWorkspace}
         />
       </div>
     </div>

@@ -23,6 +23,7 @@ export function DesignEmptyState(props: {
   readonly error: string | null;
   readonly canEdit: boolean;
   readonly onWrite: (prompt: string) => void;
+  readonly onOpenWorkspace: () => void;
 }) {
   const gt = useGT();
   if (props.loading) return <div className="flex-1" aria-busy="true" />;
@@ -96,6 +97,9 @@ export function DesignEmptyState(props: {
                 {label}
               </Button>
             ))}
+            <Button variant="ghost" onClick={props.onOpenWorkspace}>
+              <T>Start from your running app</T>
+            </Button>
           </div>
         </EmptyContent>
       ) : null}

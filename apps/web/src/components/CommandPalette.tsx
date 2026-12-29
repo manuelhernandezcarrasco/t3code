@@ -154,7 +154,9 @@ import {
   useEnvironmentProviders,
   useEnvironments,
   usePrimaryEnvironmentId,
+  useDesignsSupported,
 } from "../state/environments";
+import { designSearchForRoute } from "./design/designWorkspaceRoute";
 import {
   readVisibleThreadShells,
   useAnyEnvironmentHiding,
@@ -560,6 +562,7 @@ function OpenCommandPaletteDialog(props: {
           project.id === activeCopyThreadOrDraft.projectId,
       )
     : undefined;
+  const designsSupported = useDesignsSupported();
   const workflowsReachable = useWorkflowEnvironmentIds().length > 0;
   const serverConfigs = useServerConfigs();
   const activeThreadServerConfig = serverConfigs.get(
@@ -2056,6 +2059,28 @@ function OpenCommandPaletteDialog(props: {
       );
     },
   });
+
+  if (designsSupported) {
+    actionItems.push({
+      kind: "action",
+      value: "action:design",
+      searchTerms: [
+        "design",
+        "t3 design",
+        "canvas",
+        "screens",
+        "mockup",
+        "prototype",
+        "figma",
+        "ui",
+      ],
+      title: gt`Open T3 Design`,
+      icon: <FrameIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        await navigate({ to: "/design", search: designSearchForRoute(router) });
+      },
+    });
+  }
 
   if (workflowsReachable) {
     actionItems.push({

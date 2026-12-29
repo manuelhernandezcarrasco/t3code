@@ -143,6 +143,7 @@ const SCREENCAST_MOTION_FRAMES = 4;
 const SCREENCAST_MOTION_WINDOW_MS = 300;
 const SCREENCAST_MOTION_QUALITY = 50;
 const HOST_RECONNECT_DELAY = "1 second";
+const PAGE_CAPTURE_TIMEOUT = "45 seconds";
 const DESKTOP_ATTACH_TIMEOUT = "10 seconds";
 // A viewer still is best-effort; a capture Chromium never answers must not hold the capture lock.
 const VIEWER_STILL_TIMEOUT_MS = 2_000;
@@ -237,6 +238,16 @@ export class ServerBrowserLaunchError extends Schema.TaggedError<ServerBrowserLa
 ) {
   override get message(): string {
     return "The server preview browser could not start.";
+  }
+}
+
+export class ServerBrowserCaptureError extends Schema.TaggedError<ServerBrowserCaptureError>()(
+  "ServerBrowserCaptureError",
+  { cause: Schema.optional(Schema.Defect()) },
+) {
+  override get message(): string {
+    const reason = this.cause instanceof Error ? ` ${this.cause.message}` : "";
+    return `The page could not be saved.${reason}`;
   }
 }
 
@@ -346,6 +357,15 @@ export class ServerBrowser extends Context.Service<
       readonly tabId: string;
       readonly downloadId: string;
     }) => Effect.Effect<Option.Option<{ readonly path: string; readonly fileName: string }>>;
+
+    /** The page a tab shows as one document that works without the app, and the styles it uses. */
+    readonly capturePage: (input: {
+      readonly threadId: string;
+      readonly tabId: string;
+    }) => Effect.Effect<
+      ServerBrowserPage.PageCapture,
+      ServerBrowserTabNotFoundError | ServerBrowserLaunchError | ServerBrowserCaptureError
+    >;
 
     readonly clearProfile: (profileId: string) => Effect.Effect<void, PreviewClearProfileError>;
 
@@ -4533,8 +4553,24 @@ const make = Effect.gen(function* () {
       catch: (cause) => new PreviewClearProfileError({ profileId, cause }),
     });
 
+  const capturePage: ServerBrowser["Service"]["capturePage"] = Effect.fn(
+    "ServerBrowser.capturePage",
+  )(function* ({ tabId, threadId }) {
+    const tab = yield* findTab(threadId, tabId);
+    return yield* Effect.tryPromise({
+      try: () => ServerBrowserPage.capturePage(tab.cdp),
+      catch: (cause) => new ServerBrowserCaptureError({ cause }),
+    }).pipe(
+      Effect.timeoutOrElse({
+        duration: PAGE_CAPTURE_TIMEOUT,
+        orElse: () => Effect.fail(new ServerBrowserCaptureError({})),
+      }),
+    );
+  });
+
   return ServerBrowser.of({
     attachViewer,
+    capturePage,
     clearProfile,
     profileReporter,
     openDownload,

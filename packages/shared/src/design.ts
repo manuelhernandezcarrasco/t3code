@@ -1,3 +1,5 @@
+import type { DesignTokens } from "@t3tools/contracts/design";
+
 import { DESIGN_HIT_METHOD, DESIGN_HIT_RESULT_METHOD } from "./htmlRender/protocol.ts";
 
 export const DESIGN_PUT_TOOL_NAME = "design_put";
@@ -6,7 +8,7 @@ export const DESIGN_DEVICES = { desktop: 1440, tablet: 820, phone: 390 } as cons
 export type DesignDevice = keyof typeof DESIGN_DEVICES;
 
 const DESIGN_GAP = 80;
-const DESIGN_ROW_GAP = 160;
+const DESIGN_ROW_GAP = 280;
 /** Three desktop pages, so a group with many variants still shows at a readable size. */
 const DESIGN_LINE_WIDTH = 3 * DESIGN_DEVICES.desktop + 2 * DESIGN_GAP;
 
@@ -102,6 +104,61 @@ const DESIGN_URL_PREFIX = "t3-design:";
 
 /** What a comment on a design gives as its page, so the agent knows which design to change. */
 export const designPageUrl = (designId: string) => `${DESIGN_URL_PREFIX}${designId}`;
+
+/** What a request about no screen in particular gives as its page. */
+export const DESIGN_CANVAS_URL = `${DESIGN_URL_PREFIX}canvas`;
+
+/** What each list keeps after merging; the rest is noise next to a page's main styles. */
+const TOKEN_LIMITS = { colors: 24, type: 12, radii: 8, shadows: 6 } as const;
+
+function mergeUses<T extends { readonly uses: number }>(
+  lists: ReadonlyArray<ReadonlyArray<T>>,
+  keyOf: (token: T) => string,
+  limit: number,
+): ReadonlyArray<T> {
+  const merged = new Map<string, T>();
+  for (const token of lists.flat()) {
+    const key = keyOf(token);
+    const known = merged.get(key);
+    merged.set(
+      key,
+      known === undefined ? token : { ...token, ...known, uses: known.uses + token.uses },
+    );
+  }
+  return [...merged.values()].sort((a, b) => b.uses - a.uses).slice(0, limit);
+}
+
+/** One design system out of the styles of every screen saved from the app. */
+export function mergeDesignTokens(captures: ReadonlyArray<DesignTokens>): DesignTokens | null {
+  if (captures.length === 0) return null;
+  const names = new Map(
+    captures.flatMap(({ colors }) =>
+      colors.flatMap(({ name, value }) => (name === null ? [] : [[value, name] as const])),
+    ),
+  );
+  return {
+    colors: mergeUses(
+      captures.map(({ colors }) => colors),
+      ({ role, value }) => `${role} ${value}`,
+      TOKEN_LIMITS.colors,
+    ).map((color) => ({ ...color, name: color.name ?? names.get(color.value) ?? null })),
+    type: mergeUses(
+      captures.map(({ type }) => type),
+      ({ family, size, weight, lineHeight }) => [family, size, weight, lineHeight].join(" "),
+      TOKEN_LIMITS.type,
+    ),
+    radii: mergeUses(
+      captures.map(({ radii }) => radii),
+      ({ value }) => value,
+      TOKEN_LIMITS.radii,
+    ),
+    shadows: mergeUses(
+      captures.map(({ shadows }) => shadows),
+      ({ value }) => value,
+      TOKEN_LIMITS.shadows,
+    ),
+  };
+}
 
 export interface DesignElement {
   readonly tag: string;

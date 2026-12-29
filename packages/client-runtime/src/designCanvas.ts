@@ -1,12 +1,17 @@
-import type { Design } from "@t3tools/contracts/design";
+import { type ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { Design, DesignAgent } from "@t3tools/contracts/design";
 import type { PreviewAnnotationPayload } from "@t3tools/contracts/ipc";
+import type { ProjectScript } from "@t3tools/contracts/project";
 import {
+  DESIGN_CANVAS_URL,
   DESIGN_DEVICES,
   type DesignBox,
   type DesignDevice,
   type DesignElement,
   designPageUrl,
 } from "@t3tools/shared/design";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 
 /** Where the canvas is looking: a point `p` on it shows at `p * zoom + { x, y }`. */
 export interface DesignViewport {
@@ -135,6 +140,26 @@ export const designDeviceOf = (width: number): DesignDevice | null =>
     (device) => DESIGN_DEVICES[device] === width,
   ) ?? null;
 
+/** Owns the browser tabs and terminals the project's app runs in on T3 Design. No thread has it. */
+export const designAppThreadId = (projectId: ProjectId) => ThreadId.make(`design:${projectId}`);
+
+/**
+ * The agent a request goes to unless the user picks one: an agent already working on exactly these
+ * designs, the one shown first. Null starts a new agent, so different screens move side by side.
+ */
+export function designRequestAgent(
+  agents: ReadonlyArray<DesignAgent>,
+  designs: ReadonlyArray<Pick<Design, "id">>,
+  shown: ThreadId | null,
+): ThreadId | null {
+  const about = new Set<string>(designs.map(({ id }) => id));
+  const matching = agents.filter(
+    ({ designIds }) => designIds.length === about.size && designIds.every((id) => about.has(id)),
+  );
+  if (matching.some(({ threadId }) => threadId === shown)) return shown;
+  return about.size === 0 ? null : (matching.at(-1)?.threadId ?? null);
+}
+
 // Everything below is written for the agent, so it stays English.
 
 const nameDesigns = (designs: ReadonlyArray<Design>) =>
@@ -162,6 +187,25 @@ export function designVariationsRequest(
   ].join("\n\n");
 }
 
+/** For one of several agents that each redraw their own copy of a design at the same time. */
+export function designCopyRequest(input: {
+  readonly index: number;
+  readonly count: number;
+  readonly direction: string;
+}): string {
+  const direction = input.direction.trim();
+  return [
+    `This design is your copy of a screen that ${input.count} agents redraw at the same time. Redraw it as idea ${input.index} of ${input.count}: keep what the screen is for and what it says, and take a direction in layout, type and mood that is clearly your own.`,
+    ...(direction === "" ? [] : [`Direction: ${direction}`]),
+  ].join("\n\n");
+}
+
+export const DESIGN_SCREENS_REQUEST =
+  "Save this project's main screens to the design canvas. Start the app if it is not running, open each screen in the preview browser at 1440 px wide, and save it with design_capture. Give related screens one group. Do not redraw them.";
+
+export const DESIGN_SYSTEM_REQUEST =
+  "Draw this project's design system as one sheet on the design canvas, titled \"Design system\". Take the colors, type, radii and shadows from the `system` in design_list and from the project's own tokens, and show its buttons, inputs, cards and other shared components in their real states. Look at the saved screens with design_read first. Do not invent a new style.";
+
 export function designBuildRequest(designs: ReadonlyArray<Design>, note: string): string {
   return [
     `Build ${nameDesigns(designs)} in this project. Look at ${
@@ -169,6 +213,21 @@ export function designBuildRequest(designs: ReadonlyArray<Design>, note: string)
     } with design_read first. Use the project's own components, tokens and conventions, and match the design's layout, type, spacing and copy.`,
     ...(note.trim() === "" ? [] : [note.trim()]),
   ].join("\n\n");
+}
+
+function designScope(designs: ReadonlyArray<Design>, element: DesignElement | null): string {
+  if (designs.length === 0) {
+    return [
+      "This is about the whole design canvas. design_list shows what is on it.",
+      "Other agents may be working on some of the designs.",
+    ].join(" ");
+  }
+  const subject =
+    element === null ? nameDesigns(designs) : `the element below in ${nameDesigns(designs)}`;
+  return [
+    `This is about ${subject}.`,
+    "Leave other designs on the canvas as they are; other agents may be working on them.",
+  ].join(" ");
 }
 
 /** A request about designs, in the shape the composer already sends for a comment on a web page. */
@@ -180,16 +239,16 @@ export function designAnnotation(input: {
   readonly comment: string;
 }): PreviewAnnotationPayload {
   const [design] = input.designs;
-  const pageUrl = design === undefined ? "" : designPageUrl(design.id);
-  const pageTitle = input.designs.map(({ title }) => title).join(", ");
+  const pageUrl = design === undefined ? DESIGN_CANVAS_URL : designPageUrl(design.id);
+  const pageTitle =
+    design === undefined ? "Design canvas" : input.designs.map(({ title }) => title).join(", ");
   return {
     id: input.id,
     pageUrl,
     pageTitle,
-    comment:
-      input.designs.length > 1
-        ? `${input.comment}\n\nThis is about ${nameDesigns(input.designs)}.`
-        : input.comment,
+    comment: [input.comment, designScope(input.designs, input.element)]
+      .filter((part) => part !== "")
+      .join("\n\n"),
     elements:
       input.element === null
         ? []
@@ -217,4 +276,34 @@ export function designAnnotation(input: {
     screenshot: null,
     createdAt: input.createdAt,
   };
+}
+
+const decodePackageJson = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      packageManager: Schema.optionalKey(Schema.String),
+      scripts: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+    }),
+  ),
+);
+const APP_SCRIPT = /^(?:dev|start|serve|web|storybook)(?::[\w.-]+)?$/;
+const MAX_APP_SCRIPTS = 5;
+
+/** The scripts of a `package.json` that start an app, for a project that set up none in T3 Code. */
+export function designAppScripts(packageJson: string): ReadonlyArray<ProjectScript> {
+  const { packageManager, scripts } = Option.getOrElse(decodePackageJson(packageJson), () => ({
+    packageManager: undefined,
+    scripts: undefined,
+  }));
+  const runner = /^(?:pnpm|yarn|bun)(?=@)/.exec(packageManager ?? "")?.[0] ?? "npm";
+  return Object.keys(scripts ?? {})
+    .filter((name) => APP_SCRIPT.test(name))
+    .slice(0, MAX_APP_SCRIPTS)
+    .map((name) => ({
+      id: `package-${name}`,
+      name,
+      command: `${runner} run ${name}`,
+      icon: "play",
+      runOnWorktreeCreate: false,
+    }));
 }

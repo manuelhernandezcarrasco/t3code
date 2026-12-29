@@ -1,21 +1,37 @@
-# Design canvas
+# T3 Design
 
-Compare several designs side by side before anything is built. Agents draw each option as a real HTML page on a canvas that belongs to the thread. You comment on what you see, and then have the one you like built in your project.
+Start from the app you already have. Save its screens onto one canvas, then ask as many agents as you like to work on them at the same time.
 
-Open it from the right panel's **+** menu, the command palette (**Open design canvas**), or with `mod+alt+c`. It works on web and desktop, with every provider that can use T3 Code's tools. On mobile, each design shows in the chat instead.
+Open it from the sidebar (**T3 Design**) or the command palette (**Open T3 Design**). Each project has one canvas, shared by all of its threads. Inside a thread, the same canvas opens from the right panel's **+** menu or with `mod+alt+c`. T3 Design works on web and desktop, with every provider that can use T3 Code's tools. On mobile, each design an agent draws shows in the chat instead.
 
-## Get designs
+## Save screens from your app
 
-Ask in the chat, as in "design three pricing pages on the canvas". Options for the same screen sit together under one name. To have several ideas drawn at the same time, or by different models, ask for one [subagent](./subagents.md) per idea: they all draw on the same canvas.
+1. Choose **Your app** and start it, or pick a server that is already running.
+2. Go to the screen you want, just as you would in a browser. Sign in or open a menu first if that is what you want to capture.
+3. Choose **Save this screen**.
 
-Nothing in your project changes while you design, so this works in plan mode too.
+A saved screen is a real page, not a picture, so you can point at its parts and agents can edit it. It is a copy: your app and its code stay as they are.
 
-## Change what you see
+With each screen you save, **Design system** collects the colors, type, corners, and shadows your app really uses. Agents read it, so new screens match the rest.
 
-Select one or more designs and say what should change. The message goes to the chat's agent with the design attached, and the new version replaces the old one in place.
+You can also start with an empty screen, duplicate one, or ask an agent to save the screens for you.
 
-- **Point at a part**: Double-click an element, or press `C` and click it, to comment on only that part.
-- **Get more options**: **Variations** draws more next to the selected design. Choose **A separate agent for each** for ideas that differ more.
+## Ask agents for changes
+
+Select what you want to work on and say what should change. The request bar always names the subject:
+
+- **One or more screens**: Click a screen. Shift-click adds more.
+- **One part of a screen**: Double-click it, or press `C` and click it.
+- **The whole canvas**: Select nothing.
+
+Each request starts a new agent unless one is already working on the same screens. You do not have to wait: select another screen and ask for something else. The list on the left shows every agent, what it works on, and whether it needs you. Click one to read along or reply. Each agent is an ordinary thread, so you also find it in the sidebar.
+
+Drawing changes only the canvas, never your project's files.
+
+## Compare ideas
+
+**Variations** draws more options next to the selected design. Choose **A separate agent for each** for ideas that differ more: every agent gets its own copy to work on.
+
 - **Check other sizes**: Drag the right edge of a design, or pick a device width.
 - **Try it**: Press `P` to scroll and click inside the pages, and `Esc` to go back.
 - **Go back**: Right-click a design and open **Versions**. It lists the latest 20.
@@ -30,6 +46,7 @@ To use a design in another thread, right-click it, choose **Copy reference for a
 
 ## Good to know
 
-- Side chats and subagents share the canvas of the thread they started from. A forked thread starts with an empty one.
+- A saved screen keeps its look but not its scripts, so menus and forms in it no longer work.
+- Two agents can change the same screen. The last version wins, and the others stay under **Versions**.
 - Designs run sandboxed, away from your T3 Code session, like [visual replies](./html-renders.md).
 - If the canvas is not offered, update the T3 server you are connected to.

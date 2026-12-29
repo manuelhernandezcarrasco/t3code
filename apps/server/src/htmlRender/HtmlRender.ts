@@ -1,4 +1,4 @@
-import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { safeDecodeURIComponent } from "@t3tools/shared/markdownLinks";
@@ -278,9 +278,11 @@ export class HtmlRender extends Context.Service<
      */
     readonly publishDesign: <A, E, R>(
       input: HtmlRenderSource & {
-        readonly threadId: ThreadId;
+        /** Whose files the page is stored with: a canvas outlives the thread that draws on it. */
+        readonly owner: ProjectId;
         readonly width: number;
-        readonly localImages: boolean;
+        /** `ready` for a page the server wrote or saved, which names no files to read. */
+        readonly localImages: boolean | "ready";
       },
       save: (page: DesignPage) => Effect.Effect<A, E, R>,
     ) => Effect.Effect<
@@ -293,6 +295,10 @@ export class HtmlRender extends Context.Service<
       | HtmlRenderStoreError,
       R
     >;
+    /** A saved design as its author wrote it. */
+    readonly readDesign: (
+      attachmentId: string,
+    ) => Effect.Effect<string, HtmlRenderDesignMissingError>;
     /**
      * A saved design as its author wrote it, with a screenshot. `asFile` writes a copy the caller
      * may edit. A missing browser costs the picture, not the page an agent builds from.
@@ -779,9 +785,9 @@ const make = Effect.gen(function* () {
     return inlined.html;
   });
 
-  const pageFile = (threadId: ThreadId) => {
+  const pageFile = (owner: ThreadId | ProjectId) => {
     // The `-html` id suffix makes the asset route serve it as a sandboxed text/html document.
-    const attachmentId = createAttachmentId(threadId, "html");
+    const attachmentId = createAttachmentId(owner, "html");
     const filePath =
       attachmentId === null
         ? null
@@ -790,7 +796,7 @@ const make = Effect.gen(function* () {
             relativePath: `${attachmentId}.html`,
           });
     return attachmentId === null || filePath === null
-      ? Effect.fail(new HtmlRenderStoreError({ cause: new Error("Invalid thread id.") }))
+      ? Effect.fail(new HtmlRenderStoreError({ cause: new Error("Invalid thread or project id.") }))
       : Effect.succeed({ attachmentId, filePath });
   };
 
@@ -808,8 +814,12 @@ const make = Effect.gen(function* () {
   const publishDesign: HtmlRender["Service"]["publishDesign"] = Effect.fn(
     "HtmlRender.publishDesign",
   )(function* (input, save) {
-    const html = yield* prepare(yield* readSource(input), input.localImages, { design: true });
-    const { attachmentId, filePath } = yield* pageFile(input.threadId);
+    const source = yield* readSource(input);
+    const html =
+      input.localImages === "ready"
+        ? injectHtmlRenderBootstrap(source, { design: true })
+        : yield* prepare(source, input.localImages, { design: true });
+    const { attachmentId, filePath } = yield* pageFile(input.owner);
     // Clients without a canvas show the page in the thread, at any of the usual widths.
     const widths = [input.width, ...MEASURE_WIDTHS.filter((width) => width !== input.width)];
     // Only measuring can be interrupted: once `save` commits, the canvas needs the page file.
@@ -848,16 +858,21 @@ const make = Effect.gen(function* () {
       .makeTempDirectoryScoped({ prefix: "t3-designs-" })
       .pipe(Effect.provideService(Scope.Scope, yield* Effect.scope)),
   );
+  const missing = (cause?: unknown) =>
+    new HtmlRenderDesignMissingError(cause === undefined ? {} : { cause });
+  const readSaved = Effect.fnUntraced(function* (attachmentId: string) {
+    const file = resolveAttachmentPathById({
+      attachmentsDir: config.attachmentsDir,
+      attachmentId,
+    });
+    if (file === null) return yield* missing();
+    return yield* fileSystem.readFileString(file).pipe(Effect.mapError(missing));
+  });
+  const readDesign: HtmlRender["Service"]["readDesign"] = (attachmentId) =>
+    readSaved(attachmentId).pipe(Effect.map(stripDesignBootstrap));
   const openDesign: HtmlRender["Service"]["openDesign"] = Effect.fn("HtmlRender.openDesign")(
     function* ({ attachmentId, width, asFile }) {
-      const missing = (cause?: unknown) =>
-        new HtmlRenderDesignMissingError(cause === undefined ? {} : { cause });
-      const file = resolveAttachmentPathById({
-        attachmentsDir: config.attachmentsDir,
-        attachmentId,
-      });
-      if (file === null) return yield* missing();
-      const saved = yield* fileSystem.readFileString(file).pipe(Effect.mapError(missing));
+      const saved = yield* readSaved(attachmentId);
       const html = stripDesignBootstrap(saved);
       const page = asFile
         ? yield* copiesDirectory.pipe(
@@ -981,7 +996,7 @@ const make = Effect.gen(function* () {
     } satisfies HtmlPreview;
   });
 
-  return HtmlRender.of({ prepare, publish, publishDesign, openDesign, preview });
+  return HtmlRender.of({ prepare, publish, publishDesign, readDesign, openDesign, preview });
 });
 
 export const layer = Layer.effect(HtmlRender, make);

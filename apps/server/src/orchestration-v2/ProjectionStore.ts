@@ -10723,17 +10723,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           WHERE thread.thread_id = ${threadId}
             AND json_extract(message.value, '$.status') = 'pending'
         `;
-        const designPages = yield* sql<{ id: string }>`
-          SELECT attachment_id AS id FROM design_revisions WHERE thread_id = ${threadId}
-        `;
-        // A live fork still shows the pages drawn in the turns it copied.
-        const forkPages =
-          designPages.length === 0 || own.with_fork === null || options?.includeShownByLiveFork
-            ? []
-            : yield* runAttachmentIds(threadId, -1, own.with_fork);
+        // The project's canvas keeps its pages after the thread that drew them is gone.
+        const canvasPages = new Set(
+          (yield* sql<{ id: string }>`
+            SELECT attachment_id AS id FROM design_revisions WHERE thread_id = ${threadId}
+          `).map((row) => row.id),
+        );
         return [
           ...new Set([
-            ...designPages.map((row) => row.id).filter((id) => !forkPages.includes(id)),
             ...(yield* unshownRunAttachmentIds(
               threadId,
               options?.includeShownByLiveFork ? -1 : afterRun(own.with_fork),
@@ -10742,7 +10739,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             ...guestFiles.map((row) => row.id),
             ...released.flat(),
           ]),
-        ];
+        ].filter((id) => !canvasPages.has(id));
       },
       (effect, threadId) =>
         effect.pipe(Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause }))),

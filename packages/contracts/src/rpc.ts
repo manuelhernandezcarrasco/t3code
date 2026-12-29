@@ -499,8 +499,12 @@ import {
   ScheduledTaskMutationResult,
 } from "./scheduledTask.ts";
 import {
+  DesignAddResult,
+  DesignAssignInput,
   DesignCanvas,
   DesignCanvasInput,
+  DesignCaptureInput,
+  DesignCreateInput,
   DesignError,
   DesignUpdateInput,
   DesignUpdateResult,
@@ -733,6 +737,9 @@ export const WS_METHODS = {
   scheduledTasksSubscribe: "scheduledTasks.subscribe",
   designsSubscribe: "designs.subscribe",
   designsUpdate: "designs.update",
+  designsCreate: "designs.create",
+  designsCapture: "designs.capture",
+  designsAssign: "designs.assign",
   homeWidgetsSubscribe: "homeWidgets.subscribe",
   homeWidgetsDelete: "homeWidgets.delete",
   homeWidgetsApplyEdits: "homeWidgets.applyEdits",
@@ -2749,6 +2756,23 @@ const WsDesignsUpdateRpc = Rpc.make(WS_METHODS.designsUpdate, {
   error: Schema.Union([DesignError, EnvironmentAuthorizationError]),
 });
 
+const WsDesignsCreateRpc = Rpc.make(WS_METHODS.designsCreate, {
+  payload: DesignCreateInput,
+  success: DesignAddResult,
+  error: Schema.Union([DesignError, EnvironmentAuthorizationError]),
+});
+
+const WsDesignsCaptureRpc = Rpc.make(WS_METHODS.designsCapture, {
+  payload: DesignCaptureInput,
+  success: DesignAddResult,
+  error: Schema.Union([DesignError, EnvironmentAuthorizationError]),
+});
+
+const WsDesignsAssignRpc = Rpc.make(WS_METHODS.designsAssign, {
+  payload: DesignAssignInput,
+  error: Schema.Union([DesignError, EnvironmentAuthorizationError]),
+});
+
 const WsHomeWidgetsSubscribeRpc = Rpc.make(WS_METHODS.homeWidgetsSubscribe, {
   payload: HomeWidgetListInput,
   success: HomeWidgetListResult,
@@ -2940,6 +2964,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsScheduledTasksSubscribeRpc,
   WsDesignsSubscribeRpc,
   WsDesignsUpdateRpc,
+  WsDesignsCreateRpc,
+  WsDesignsCaptureRpc,
+  WsDesignsAssignRpc,
   WsHomeWidgetsSubscribeRpc,
   WsHomeWidgetsDeleteRpc,
   WsHomeWidgetsApplyEditsRpc,

@@ -485,6 +485,7 @@ const T3_MCP_TOOL_DEFINITIONS = {
   t3_thread_send_attachments: tool(["Send", "Sending", "Sent", "attachments"], "attachment-send"),
   html_preview: tool(["Preview", "Previewing", "Previewed", "an HTML page"], "html-preview"),
   design_put: tool(["Draw", "Drawing", "Drew", "a design"], "html-render"),
+  design_capture: tool(["Save", "Saving", "Saved", "a screen"], "html-render"),
   design_list: tool(["List", "Listing", "Listed", "designs"], "html-preview"),
   design_read: tool(["Look at", "Looking at", "Looked at", "a design"], "html-preview"),
   design_update: tool(["Arrange", "Arranging", "Arranged", "designs"], "html-render"),

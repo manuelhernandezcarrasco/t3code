@@ -1,11 +1,15 @@
 import type { DesignViewport } from "@t3tools/client-runtime/design-canvas";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { createStore, type StoreApi } from "zustand";
 
 export interface DesignViewportState extends DesignViewport {
-  /** Follows new designs until the user moves the canvas; Fit turns it back on. */
-  readonly fitted: boolean;
-  /** A design to select and zoom to once the canvas shows it. */
-  readonly reveal: string | null;
+  /**
+   * Keeps every design, or the listed ones, in view until the user moves the canvas; Fit turns it
+   * back on.
+   */
+  readonly fitted: boolean | ReadonlyArray<string>;
+  /** Designs to select and zoom to once the canvas shows them. */
+  readonly reveal: ReadonlyArray<string> | null;
 }
 
 export type DesignViewportStore = StoreApi<DesignViewportState>;
@@ -14,7 +18,11 @@ const stores = new Map<string, DesignViewportStore>();
 const MAX_REMEMBERED = 30;
 
 /** Kept outside React: a pan writes every frame, and the canvas returns to it when reopened. */
-export function designViewportStore(canvasKey: string): DesignViewportStore {
+export function designViewportStore(
+  environmentId: EnvironmentId,
+  projectId: ProjectId,
+): DesignViewportStore {
+  const canvasKey = JSON.stringify([environmentId, projectId]);
   const existing = stores.get(canvasKey);
   if (existing !== undefined) return existing;
   const store = createStore<DesignViewportState>(() => ({

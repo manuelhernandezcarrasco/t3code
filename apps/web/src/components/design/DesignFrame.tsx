@@ -10,7 +10,9 @@ import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 
 import { Input } from "../ui/input";
+import { DesignAgentIcon } from "./DesignAgents";
 import { DesignPage } from "./DesignPage";
+import type { DesignAgentView } from "./useDesignAgents";
 
 /** Canvas chrome keeps its size on screen: `--design-scale` undoes the canvas's zoom. */
 const outlineWidth = (pixels: number) => `calc(${pixels}px * var(--design-scale))`;
@@ -53,11 +55,14 @@ export function DesignFrame(props: {
   readonly onRename: (design: Design, title: string | null) => void;
   readonly onHeight: (attachmentId: string, height: number) => void;
   readonly onEscape: () => void;
+  readonly agents: ReadonlyArray<DesignAgentView>;
 }) {
   const gt = useGT();
   const { design, selected, width } = props;
+  const working = props.agents.filter((agent) => agent.working);
   const revision = shownDesignRevision(design);
   const details = [
+    ...(design.capturedFrom === null || design.revision > 1 ? [] : [gt`From your app`]),
     ...(design.revision > 1 ? [`v${design.revision}`] : []),
     ...(revision?.model ? [formatModelSlugName(revision.model)] : []),
   ].join(" · ");
@@ -117,9 +122,10 @@ export function DesignFrame(props: {
       <div
         className={cn(
           "relative size-full overflow-hidden bg-white shadow-lg outline",
-          selected ? "outline-info" : "outline-border",
+          selected || working.length > 0 ? "outline-info" : "outline-border",
+          !selected && working.length > 0 && "outline-dashed",
         )}
-        style={{ outlineWidth: outlineWidth(selected ? 2 : 1) }}
+        style={{ outlineWidth: outlineWidth(selected || working.length > 0 ? 2 : 1) }}
       >
         {props.live && revision !== undefined ? (
           <DesignPage
@@ -132,6 +138,27 @@ export function DesignFrame(props: {
           />
         ) : null}
       </div>
+      {working.length === 0 ? null : (
+        <ul
+          className="pointer-events-none absolute top-0 right-0 flex origin-top-right flex-col items-end gap-1 p-2"
+          style={{
+            maxWidth: `calc(${width}px / var(--design-scale))`,
+            transform: "scale(var(--design-scale))",
+          }}
+        >
+          {working.map((agent) => (
+            <li
+              key={agent.threadId}
+              className="surface-glass flex w-max max-w-[min(100%,14rem)] items-center gap-1.5 rounded-full border px-2 py-1 text-xs shadow-sm"
+            >
+              <DesignAgentIcon agent={agent} />
+              <span className="truncate" dir={textDirection(agent.title)}>
+                {agent.title}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
       {props.hovered === null ? null : <ElementOutline element={props.hovered} picked={false} />}
       {props.picked === null ? null : <ElementOutline element={props.picked} picked />}
       {props.resizable ? (

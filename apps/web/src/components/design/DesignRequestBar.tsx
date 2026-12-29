@@ -6,6 +6,7 @@ import {
   ArrowUpIcon,
   CodeXmlIcon,
   EllipsisIcon,
+  FrameIcon,
   HammerIcon,
   MonitorIcon,
   ShapesIcon,
@@ -15,7 +16,7 @@ import {
   XIcon,
   type LucideIcon,
 } from "lucide-react";
-import { type MouseEvent, useState } from "react";
+import { type MouseEvent, type ReactNode, type RefObject, useState } from "react";
 
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
@@ -81,45 +82,60 @@ function DeviceMenu(props: { readonly design: Design; readonly onWidth: (width: 
 export function DesignRequestBar(props: {
   readonly designs: ReadonlyArray<Design>;
   readonly element: DesignElement | null;
-  readonly onSend: (comment: string) => void;
+  /** Resolves false when the message did not go out, which gives its text back. */
+  readonly onSend: (comment: string) => void | Promise<boolean>;
   readonly onVariations: (count: number, delegate: boolean, direction: string) => void;
   readonly onBuild: (note: string) => void;
   readonly onWidth: (width: number) => void;
   readonly onStar: (starred: boolean) => void;
   readonly onMore: (event: MouseEvent) => void;
   readonly onClose: () => void;
+  readonly inputRef: RefObject<HTMLTextAreaElement | null>;
+  /** Picks the agent. With it the bar also asks about the whole canvas, when nothing is selected. */
+  readonly askControls: ReactNode;
 }) {
   const gt = useGT();
   const { designs, element } = props;
   const [text, setText] = useState("");
   const [delegate, setDelegate] = useState(false);
   const [first] = designs;
-  if (first === undefined) return null;
-  const only = designs.length === 1 ? first : null;
+  const only = designs.length === 1 && first !== undefined ? first : null;
   const starred = designs.every((design) => design.starred);
   const send = () => {
-    if (text.trim() === "") return;
-    props.onSend(text.trim());
+    const comment = text.trim();
+    if (comment === "") return;
     setText("");
+    void Promise.resolve(props.onSend(comment)).then((sent) => {
+      if (sent === false) setText((current) => (current === "" ? comment : current));
+    });
   };
   return (
     <div
       role="group"
       aria-label={gt`Ask about the selection`}
-      className="surface-glass flex w-full max-w-lg flex-col gap-1.5 rounded-2xl border p-2 shadow-lg"
+      className="surface-glass flex w-full max-w-xl flex-col gap-1.5 rounded-2xl border p-2 shadow-lg"
     >
       <div className="flex min-w-0 items-center gap-1.5 ps-1.5 text-xs">
+        {first === undefined ? <FrameIcon className="size-3.5 shrink-0" /> : null}
         {element === null ? null : (
-          <span className="inline-flex shrink-0 items-center gap-1 rounded-sm bg-info/10 px-1.5 py-0.5 font-mono text-info-foreground">
-            <CodeXmlIcon className="size-3" />
-            {element.tag}
+          <span className="inline-flex min-w-0 max-w-48 shrink-0 items-center gap-1 rounded-sm bg-info/10 px-1.5 py-0.5 text-info-foreground">
+            <CodeXmlIcon className="size-3 shrink-0" />
+            {element.text === "" ? (
+              <span className="font-mono">{element.tag}</span>
+            ) : (
+              <span className="truncate" dir="auto">
+                {element.text}
+              </span>
+            )}
           </span>
         )}
         <span
           className="min-w-0 flex-1 truncate font-medium"
           dir={only === null ? undefined : textDirection(only.title)}
         >
-          {only === null ? (
+          {first === undefined ? (
+            <T>Whole canvas</T>
+          ) : only === null ? (
             <T>
               <Plural
                 n={designs.length}
@@ -136,42 +152,49 @@ export function DesignRequestBar(props: {
             only.title
           )}
         </span>
-        <Button
-          aria-label={starred ? gt`Remove star` : gt`Star`}
-          aria-pressed={starred}
-          size="icon-xs"
-          variant="ghost-muted"
-          onClick={() => props.onStar(!starred)}
-        >
-          <StarIcon className={cn(starred && "fill-warning text-warning")} />
-        </Button>
-        <Button
-          aria-label={gt`More actions`}
-          aria-haspopup="menu"
-          size="icon-xs"
-          variant="ghost-muted"
-          onClick={props.onMore}
-        >
-          <EllipsisIcon />
-        </Button>
-        <Button
-          aria-label={gt`Clear selection`}
-          size="icon-xs"
-          variant="ghost-muted"
-          onClick={props.onClose}
-        >
-          <XIcon />
-        </Button>
+        {first === undefined ? null : (
+          <>
+            <Button
+              aria-label={starred ? gt`Remove star` : gt`Star`}
+              aria-pressed={starred}
+              size="icon-xs"
+              variant="ghost-muted"
+              onClick={() => props.onStar(!starred)}
+            >
+              <StarIcon className={cn(starred && "fill-warning text-warning")} />
+            </Button>
+            <Button
+              aria-label={gt`More actions`}
+              aria-haspopup="menu"
+              size="icon-xs"
+              variant="ghost-muted"
+              onClick={props.onMore}
+            >
+              <EllipsisIcon />
+            </Button>
+            <Button
+              aria-label={gt`Clear selection`}
+              size="icon-xs"
+              variant="ghost-muted"
+              onClick={props.onClose}
+            >
+              <XIcon />
+            </Button>
+          </>
+        )}
       </div>
       <Textarea
+        ref={props.inputRef}
         size="sm"
         rows={2}
         value={text}
         aria-label={gt`Message about the selection`}
         placeholder={
-          element === null
-            ? gt`What should change? Make it warmer, tighter, bolder…`
-            : gt`What should change about this element?`
+          first === undefined
+            ? gt`Ask about the whole canvas, or select a screen or a part of one first`
+            : element === null
+              ? gt`What should change? Make it warmer, tighter, bolder…`
+              : gt`What should change about this element?`
         }
         onChange={(event) => setText(event.currentTarget.value)}
         onKeyDown={(event) => {
@@ -211,7 +234,7 @@ export function DesignRequestBar(props: {
             </MenuPopup>
           </Menu>
         )}
-        {element !== null ? null : (
+        {element !== null || first === undefined ? null : (
           <Button
             size="sm"
             variant="ghost"
@@ -225,6 +248,7 @@ export function DesignRequestBar(props: {
           </Button>
         )}
         <span className="flex-1" />
+        {props.askControls}
         <Button
           aria-label={gt`Send`}
           size="icon-sm-pill"

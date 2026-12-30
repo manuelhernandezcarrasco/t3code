@@ -1,6 +1,6 @@
 import type { Design, DesignError } from "@t3tools/contracts/design";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
-import { DESIGN_DEVICES } from "@t3tools/shared/design";
+import { DESIGN_DEVICES, designHeight } from "@t3tools/shared/design";
 import * as Effect from "effect/Effect";
 
 import * as DesignCanvasModule from "../../../designCanvas.ts";
@@ -13,6 +13,8 @@ import { loadCaller } from "../../threadAccess.ts";
 import { pageSource, toFailure as toPageFailure } from "../html/handlers.ts";
 import { DESIGN_MAX_HTML_LENGTH, DesignReadToolkit, DesignToolkit } from "./tools.ts";
 
+const HTML_FILE = /\.html?$/i;
+
 /** What a frame starts at when no headless browser is there to measure the page. */
 const UNMEASURED_HEIGHT = 900;
 
@@ -24,8 +26,11 @@ const toFailure = (error: DesignError) =>
 
 const summary = ({ revisions, ...design }: Design) => ({
   ...design,
-  height:
-    revisions.find((saved) => saved.revision === design.revision)?.height ?? UNMEASURED_HEIGHT,
+  height: designHeight({
+    ...design,
+    height:
+      revisions.find((saved) => saved.revision === design.revision)?.height ?? UNMEASURED_HEIGHT,
+  }),
   savedRevisions: revisions.map((saved) => saved.revision),
 });
 
@@ -44,7 +49,8 @@ export const layer = McpToolAccess.toLayer(DesignToolkit, {
     Effect.gen(function* () {
       const designs = yield* DesignCanvasModule.DesignCanvasService;
       const htmlRender = yield* HtmlRender.HtmlRender;
-      const { caller } = yield* loadCaller();
+      const pages = yield* DesignPages.DesignPages;
+      const { caller, limits } = yield* loadCaller();
       const threadId = yield* callerThreadId;
       const projectId = yield* callerProject;
       const previous =
@@ -57,36 +63,67 @@ export const layer = McpToolAccess.toLayer(DesignToolkit, {
           message: `Design ${input.id} is on another project's canvas. Read it with design_read, then draw your version here without an id.`,
         });
       }
+      if (previous !== undefined && previous.design.file !== null) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: `${input.id} is a file, which cannot be redrawn. Draw a new design without an id.`,
+        });
+      }
+      const drawnBy = { threadId, model: caller?.modelSelection.model ?? null };
+      if (
+        input.path !== undefined &&
+        input.id === undefined &&
+        !input.html?.trim() &&
+        !HTML_FILE.test(input.path)
+      ) {
+        // The server reads the file for the caller, so only a thread that reads files without
+        // asking may name one.
+        if (limits.runtimeMode !== "full-access") {
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: "Only full-access threads may put a file on the canvas.",
+          });
+        }
+        const { path, title, group, page } = input;
+        const design = yield* pages
+          .addLocalFile({ projectId, page, path, title, group, drawnBy })
+          .pipe(Effect.mapError(toFailure));
+        return { design: summary(design) };
+      }
       const width = input.width ?? previous?.design.width ?? DESIGN_DEVICES.desktop;
       const source = yield* pageSource(input);
       return yield* htmlRender
-        .publishDesign({ ...source, owner: projectId, width }, ({ attachmentId, heights }) => {
-          const height = heights?.find(([measured]) => measured === width)?.[1];
-          return designs
-            .save({
-              projectId,
-              id: input.id,
-              title: input.title,
-              group: input.group,
-              width,
-              height: height ?? UNMEASURED_HEIGHT,
-              attachmentId,
-              drawnBy: { threadId, model: caller?.modelSelection.model ?? null },
-            })
-            .pipe(
-              Effect.map((design) => ({
-                design: summary(design),
-                htmlRender: {
-                  attachmentId,
-                  designId: design.id,
-                  designWidth: design.width,
-                  title: design.title,
-                  height: height ?? UNMEASURED_HEIGHT,
-                  ...(heights === undefined ? {} : { heights }),
-                },
-              })),
-            );
-        })
+        .publishDesign(
+          { ...source, owner: projectId, width, fill: pages.inlineFiles },
+          ({ attachmentId, heights }) => {
+            const height = heights?.find(([measured]) => measured === width)?.[1];
+            return designs
+              .save({
+                projectId,
+                page: input.page,
+                id: input.id,
+                title: input.title,
+                group: input.group,
+                width,
+                height: height ?? UNMEASURED_HEIGHT,
+                attachmentId,
+                drawnBy,
+              })
+              .pipe(
+                Effect.map((design) => ({
+                  design: summary(design),
+                  htmlRender: {
+                    attachmentId,
+                    designId: design.id,
+                    designWidth: design.width,
+                    title: design.title,
+                    height: height ?? UNMEASURED_HEIGHT,
+                    ...(heights === undefined ? {} : { heights }),
+                  },
+                })),
+              );
+          },
+        )
         .pipe(
           Effect.mapError((error) =>
             error._tag === "DesignError" ? toFailure(error) : toPageFailure(error),
@@ -94,18 +131,21 @@ export const layer = McpToolAccess.toLayer(DesignToolkit, {
         );
     }),
   ),
-  design_list: McpToolAccess.readsAsCaller(() =>
+  design_list: McpToolAccess.readsAsCaller(({ pageId }) =>
     Effect.gen(function* () {
       const designs = yield* DesignCanvasModule.DesignCanvasService;
       const canvas = yield* designs.list(yield* callerProject).pipe(Effect.mapError(toFailure));
       return {
-        designs: canvas.designs.map(summary),
+        pages: canvas.pages,
+        designs: canvas.designs
+          .filter((design) => pageId === undefined || design.pageId === pageId)
+          .map(summary),
         agents: canvas.agents,
         system: canvas.system,
       };
     }),
   ),
-  design_capture: McpToolAccess.actsAsCaller(({ title, group, tabId }) =>
+  design_capture: McpToolAccess.actsAsCaller(({ title, group, page, tabId }) =>
     Effect.gen(function* () {
       const pages = yield* DesignPages.DesignPages;
       const previews = yield* PreviewManager.PreviewManager;
@@ -120,19 +160,19 @@ export const layer = McpToolAccess.toLayer(DesignToolkit, {
         });
       }
       const design = yield* pages
-        .capture({ projectId, threadId, tabId: tab, title, group })
+        .capture({ projectId, threadId, tabId: tab, title, group, page })
         .pipe(Effect.mapError(toFailure));
       return { design: summary(design) };
     }),
   ),
-  design_update: McpToolAccess.actsAsCaller(({ changes }) =>
+  design_update: McpToolAccess.actsAsCaller((edits) =>
     Effect.gen(function* () {
       const designs = yield* DesignCanvasModule.DesignCanvasService;
       const projectId = yield* callerProject;
       const canvas = yield* designs
-        .update(projectId, changes)
+        .update(projectId, edits)
         .pipe(Effect.andThen(designs.list(projectId)), Effect.mapError(toFailure));
-      return { designs: canvas.designs.map(summary) };
+      return { pages: canvas.pages, designs: canvas.designs.map(summary) };
     }),
   ),
 });
@@ -152,6 +192,25 @@ export const layerRead = McpToolAccess.toLayer(DesignReadToolkit, {
           code: "invalid_request",
           message: `Design ${id} lists revisions ${design.revisions.map((saved) => saved.revision).join(", ")}.`,
         });
+      }
+      if (design.file !== null) {
+        const pages = yield* DesignPages.DesignPages;
+        const { picture, ...file } = yield* pages
+          .openFile(design, { asFile: limits.runtimeMode === "full-access" })
+          .pipe(Effect.mapError(toFailure));
+        return {
+          design: summary(design),
+          ...file,
+          ...(picture === undefined
+            ? {}
+            : {
+                screenshot: {
+                  ...picture,
+                  width: design.file.width ?? design.width,
+                  height: design.file.height ?? shown.height,
+                },
+              }),
+        };
       }
       const { page, picture } = yield* htmlRender
         .openDesign({

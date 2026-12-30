@@ -51,7 +51,7 @@ import * as PreviewBrowserHost from "../preview/PreviewBrowserHost.ts";
 
 const MIB = 1024 * 1024;
 const MAX_IMAGE_BYTES = 10 * MIB;
-const MAX_PAGE_BYTES = 25 * MIB;
+export const MAX_PAGE_BYTES = 25 * MIB;
 const HTML_FILE_EXTENSION = /\.html?$/i;
 // Like the image check, judge the bytes: a renamed .env or key does not start like a page.
 const HTML_DOCUMENT_START = /^\s*<(?:!doctype\s+html|html)[\s>]/i;
@@ -283,6 +283,8 @@ export class HtmlRender extends Context.Service<
         readonly width: number;
         /** `ready` for a page the server wrote or saved, which names no files to read. */
         readonly localImages: boolean | "ready";
+        /** Fills in what the checked page names that is on the canvas. */
+        readonly fill?: (html: string) => Effect.Effect<string, E, R>;
       },
       save: (page: DesignPage) => Effect.Effect<A, E, R>,
     ) => Effect.Effect<
@@ -815,10 +817,11 @@ const make = Effect.gen(function* () {
     "HtmlRender.publishDesign",
   )(function* (input, save) {
     const source = yield* readSource(input);
-    const html =
+    const prepared =
       input.localImages === "ready"
         ? injectHtmlRenderBootstrap(source, { design: true })
         : yield* prepare(source, input.localImages, { design: true });
+    const html = input.fill === undefined ? prepared : yield* input.fill(prepared);
     const { attachmentId, filePath } = yield* pageFile(input.owner);
     // Clients without a canvas show the page in the thread, at any of the usual widths.
     const widths = [input.width, ...MEASURE_WIDTHS.filter((width) => width !== input.width)];

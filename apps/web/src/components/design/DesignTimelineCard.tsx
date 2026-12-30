@@ -10,7 +10,7 @@ import { useThreadWorkspace } from "~/state/entities";
 import { textDirection } from "~/textDirection";
 
 import { DesignPage } from "./DesignPage";
-import { designViewportStore } from "./designViewportStore";
+import { designPlaceStore } from "./designPlaceStore";
 
 const PREVIEW_WIDTH = 256;
 const PREVIEW_HEIGHT = 160;
@@ -30,7 +30,7 @@ export function DesignTimelineCard(props: {
   const onCanvas = useLocation({ select: ({ pathname }) => pathname === "/design" });
   const open = () => {
     if (projectId === undefined) return;
-    designViewportStore(props.threadRef.environmentId, projectId).setState({
+    designPlaceStore(props.threadRef.environmentId, projectId).setState({
       reveal: [props.designId],
     });
     if (!onCanvas) {

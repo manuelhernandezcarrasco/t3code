@@ -1,4 +1,4 @@
-import type { DesignTokens } from "@t3tools/contracts/design";
+import type { Design, DesignFile, DesignTokens } from "@t3tools/contracts/design";
 
 import { DESIGN_HIT_METHOD, DESIGN_HIT_RESULT_METHOD } from "./htmlRender/protocol.ts";
 
@@ -11,6 +11,29 @@ const DESIGN_GAP = 80;
 const DESIGN_ROW_GAP = 280;
 /** Three desktop pages, so a group with many variants still shows at a readable size. */
 const DESIGN_LINE_WIDTH = 3 * DESIGN_DEVICES.desktop + 2 * DESIGN_GAP;
+
+/** Wide enough to read next to a page, and small enough that a photo does not cover the canvas. */
+const FILE_MIN_WIDTH = 160;
+const FILE_MAX_WIDTH = DESIGN_DEVICES.desktop;
+/** A file with no picture to show. */
+const FILE_CARD = { width: 480, height: 144 };
+
+/** How large a file lands on the canvas. */
+export function designFileSize(file: Pick<DesignFile, "width" | "height">) {
+  if (file.width === null || file.height === null) return FILE_CARD;
+  const width = Math.min(FILE_MAX_WIDTH, Math.max(FILE_MIN_WIDTH, file.width));
+  return { width, height: Math.max(1, Math.round((width * file.height) / file.width)) };
+}
+
+/** A picture keeps its shape at any width; a page is as tall as it was measured. */
+export function designHeight(
+  design: Pick<Design, "file" | "width"> & { readonly height: number },
+): number {
+  const { file, width, height } = design;
+  return file === null || file.width === null || file.height === null
+    ? height
+    : Math.max(1, Math.round((width * file.height) / file.width));
+}
 
 export interface DesignBox {
   readonly group: string | null;

@@ -8,6 +8,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
+import type { CanvasPageId } from "@t3tools/contracts/baseSchemas";
 import type { Design } from "@t3tools/contracts/design";
 import type { ProjectScript } from "@t3tools/contracts/project";
 import {
@@ -70,6 +71,8 @@ const pageAddress = (value: string) =>
 /** The project's own app, running beside the canvas, to save screens from. */
 export function DesignApp(props: {
   readonly project: EnvironmentProject;
+  /** Where saved screens go. */
+  readonly pageId: CanvasPageId | undefined;
   readonly scripts: ReadonlyArray<ProjectScript>;
   readonly onSaved: (design: Design) => void;
 }) {
@@ -186,7 +189,12 @@ export function DesignApp(props: {
     setSaving(true);
     const result = await capture({
       environmentId,
-      input: { projectId: project.id, threadId: appRef.threadId, tabId: tab.tabId },
+      input: {
+        projectId: project.id,
+        threadId: appRef.threadId,
+        tabId: tab.tabId,
+        ...(props.pageId === undefined ? {} : { pageId: props.pageId }),
+      },
     });
     setSaving(false);
     if (result._tag === "Failure") return report(gt`This screen could not be saved`, result);

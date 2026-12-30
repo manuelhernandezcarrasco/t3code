@@ -11,6 +11,7 @@ import { textDirection } from "~/textDirection";
 
 import { Input } from "../ui/input";
 import { DesignAgentIcon } from "./DesignAgents";
+import { DesignFileView } from "./DesignFileView";
 import { DesignPage } from "./DesignPage";
 import type { DesignAgentView } from "./useDesignAgents";
 
@@ -59,6 +60,7 @@ export function DesignFrame(props: {
 }) {
   const gt = useGT();
   const { design, selected, width } = props;
+  const { file } = design;
   const working = props.agents.filter((agent) => agent.working);
   const revision = shownDesignRevision(design);
   const details = [
@@ -121,13 +123,36 @@ export function DesignFrame(props: {
       </div>
       <div
         className={cn(
-          "relative size-full overflow-hidden bg-white shadow-lg outline",
-          selected || working.length > 0 ? "outline-info" : "outline-border",
+          "relative size-full overflow-hidden outline",
+          file === null && "bg-white shadow-lg",
+          selected || working.length > 0
+            ? "outline-info"
+            : file === null
+              ? "outline-border"
+              : "outline-transparent",
           !selected && working.length > 0 && "outline-dashed",
         )}
         style={{ outlineWidth: outlineWidth(selected || working.length > 0 ? 2 : 1) }}
       >
-        {props.live && revision !== undefined ? (
+        {!props.live || revision === undefined ? null : file !== null ? (
+          <span
+            className={cn("block size-full", !props.interactive && "pointer-events-none")}
+            onPointerDown={(event) => {
+              // The canvas would capture the pointer from the video's own controls.
+              if (file.mimeType.startsWith("video/")) event.stopPropagation();
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") props.onEscape();
+            }}
+          >
+            <DesignFileView
+              environmentId={props.environmentId}
+              attachmentId={revision.attachmentId}
+              file={file}
+              interactive={props.interactive}
+            />
+          </span>
+        ) : (
           <DesignPage
             environmentId={props.environmentId}
             attachmentId={revision.attachmentId}
@@ -136,7 +161,7 @@ export function DesignFrame(props: {
             onHeight={props.onHeight}
             onEscape={props.onEscape}
           />
-        ) : null}
+        )}
       </div>
       {working.length === 0 ? null : (
         <ul

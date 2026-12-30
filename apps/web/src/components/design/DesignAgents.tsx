@@ -1,5 +1,5 @@
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { Design } from "@t3tools/contracts/design";
+import type { CanvasPage, Design } from "@t3tools/contracts/design";
 import { Plural, T, useGT, Var } from "gt-react";
 import { BotIcon, XIcon } from "lucide-react";
 
@@ -27,11 +27,12 @@ export function DesignAgentIcon(props: { readonly agent: DesignAgentView }) {
 
 function DesignAgentSubject(props: {
   readonly agent: DesignAgentView;
+  readonly pages: ReadonlyArray<CanvasPage>;
   readonly designs: ReadonlyArray<Design>;
 }) {
   const about = props.designs.filter(({ id }) => props.agent.designIds.includes(id));
   const [first] = about;
-  if (first === undefined) return <T>Whole canvas</T>;
+  if (first === undefined) return props.pages.find(({ id }) => id === props.agent.pageId)?.name;
   return about.length === 1 ? (
     first.title
   ) : (
@@ -53,18 +54,19 @@ function DesignAgentSubject(props: {
 /** Every agent on the canvas: what it works on, how far it is, and the way to its chat. */
 export function DesignAgents(props: {
   readonly agents: ReadonlyArray<DesignAgentView>;
+  readonly pages: ReadonlyArray<CanvasPage>;
   readonly designs: ReadonlyArray<Design>;
   readonly openThreadId: ThreadId | null;
   readonly canEdit: boolean;
   readonly onOpen: (agent: DesignAgentView) => void;
-  readonly onRemove: (threadId: ThreadId) => void;
+  readonly onRemove: (agent: DesignAgentView) => void;
 }) {
   const gt = useGT();
   if (props.agents.length === 0) return null;
   return (
     <section
       aria-label={gt`Agents on this canvas`}
-      className="surface-glass flex max-h-full w-60 flex-col rounded-xl border p-1 shadow-lg"
+      className="surface-glass flex min-h-0 w-60 flex-col rounded-xl border p-1 shadow-lg"
     >
       <h2 className="px-2 pt-1 pb-1.5 font-medium text-muted-foreground text-xs">
         <T>Agents</T>
@@ -104,7 +106,7 @@ export function DesignAgents(props: {
                     </span>
                   )}
                   <span className="truncate" dir="auto">
-                    <DesignAgentSubject agent={agent} designs={props.designs} />
+                    <DesignAgentSubject agent={agent} pages={props.pages} designs={props.designs} />
                   </span>
                 </span>
               </span>
@@ -115,7 +117,7 @@ export function DesignAgents(props: {
                   aria-label={gt`Remove ${{ title: agent.title }} from the canvas`}
                   size="icon-xs"
                   variant="ghost-muted"
-                  onClick={() => props.onRemove(agent.threadId)}
+                  onClick={() => props.onRemove(agent)}
                 >
                   <XIcon />
                 </Button>

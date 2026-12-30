@@ -77,6 +77,7 @@ import { toastManager } from "../ui/toast";
 import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
 import { EmbeddedThreadPane } from "../workflows/WorkflowThreadPane";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
+import { CanvasPageList, CanvasPageMenu } from "./CanvasPageList";
 import { DesignAgentIcon, DesignAgents } from "./DesignAgents";
 import { DesignApp } from "./DesignApp";
 import { DesignCanvasView } from "./DesignCanvasView";
@@ -88,7 +89,9 @@ import {
   rememberDesignProject,
 } from "./designWorkspaceRoute";
 import { type DesignAgentView, useDesignAgents } from "./useDesignAgents";
+import { useCanvasPages } from "./useCanvasPages";
 import { useDesignCanvas } from "./useDesignCanvas";
+import { useDesignFiles } from "./useDesignFiles";
 import { useDesignRequests } from "./useDesignRequests";
 
 const NEW_AGENT = "new";
@@ -245,11 +248,27 @@ function ProjectDesigns(props: {
   const [pickedModel, setPickedModel] = useState<ModelSelection | null>(null);
   const modelSelection =
     pickedModel ?? scheduledTaskDefaultModel({ settings, providers, managedPolicy }, project);
-  const { canvas, designs, agents, loading, error, canEdit, change, pageUrl } = useDesignCanvas(
+  const {
+    canvas,
+    pages,
+    designs,
+    agents,
+    loading,
+    error,
+    canEdit,
+    change,
+    pageUrl,
+    fileDownloadUrl,
+  } = useDesignCanvas(environmentId, project.id);
+  const pageActions = useCanvasPages({
     environmentId,
-    project.id,
-  );
-  const [viewport] = useState(() => designViewportStore(environmentId, project.id));
+    projectId: project.id,
+    pages,
+    designs,
+    change,
+  });
+  const { reveal, shown: page } = pageActions;
+  const files = useDesignFiles(environmentId, project.id);
   const create = useAtomCommand(designEnvironment.create, { reportFailure: false });
   const { send, release, starting } = useDesignRequests({
     project,
@@ -264,13 +283,15 @@ function ProjectDesigns(props: {
     readonly threadId: ThreadId | null;
   } | null>(null);
 
-  const aboutKey = (about: ReadonlyArray<Design>) => about.map(({ id }) => id).join("\n");
+  const aboutKey = (about: ReadonlyArray<Design>) =>
+    about.length === 0 ? (page?.id ?? "") : about.map(({ id }) => id).join("\n");
   const shownAgents = agents.filter(({ threadId }) =>
     agentViews.some((view) => view.threadId === threadId),
   );
   const agentFor = (about: ReadonlyArray<Design>): ThreadId | null => {
+    if (page === null) return null;
     if (agentChoice?.about === aboutKey(about)) return agentChoice.threadId;
-    return designRequestAgent(shownAgents, about, shownAgent?.threadId ?? null);
+    return designRequestAgent(shownAgents, about, page.id, shownAgent?.threadId ?? null);
   };
   const ask = async (
     threadId: ThreadId | null,
@@ -279,10 +300,11 @@ function ProjectDesigns(props: {
     text: string,
     title?: string,
   ) => {
+    if (page === null) return false;
     const [first] = about;
     const subject =
       first === undefined
-        ? gt`Whole canvas`
+        ? page.name
         : about.length > 1
           ? gt`${{ title: first.title }} and ${{ count: about.length - 1 }} more`
           : element === null
@@ -290,6 +312,7 @@ function ProjectDesigns(props: {
             : `${first.title} › ${element.tag}`;
     return send({
       threadId,
+      page,
       designs: about,
       subject,
       text,
@@ -297,6 +320,7 @@ function ProjectDesigns(props: {
       annotation: designAnnotation({
         id: randomUUID(),
         createdAt: new Date().toISOString(),
+        page,
         designs: about,
         element,
         comment: "",
@@ -316,15 +340,14 @@ function ProjectDesigns(props: {
     }
     return null;
   };
-  const reveal = (ids: ReadonlyArray<string>) => viewport.setState({ reveal: ids });
   const addScreen = async (width: number = DESIGN_DEVICES.desktop) => {
-    const design = await add({ title: gt`New screen`, width });
+    if (page === null) return;
+    const design = await add({ title: gt`New screen`, width, pageId: page.id });
     if (design !== null) reveal([design.id]);
   };
   const duplicate = async (design: Design) => {
     const copy = await add({
       title: gt`${{ title: design.title }} copy`,
-      width: design.width,
       copyOf: design.id,
     });
     if (copy !== null) reveal([copy.id]);
@@ -355,7 +378,9 @@ function ProjectDesigns(props: {
     const open = agent.threadId === search.agent;
     onSearch({ ...search, agent: open ? undefined : agent.threadId, panel: undefined });
     const about = designs.filter(({ id }) => agent.designIds.includes(id)).map(({ id }) => id);
-    if (!open && about.length > 0) reveal(about);
+    if (open) return;
+    if (about.length > 0) reveal(about);
+    else pageActions.open(agent.pageId);
   };
   const openApp = () => onSearch({ ...search, view: "app" });
 
@@ -415,6 +440,7 @@ function ProjectDesigns(props: {
         {search.view === "app" ? (
           <DesignApp
             project={project}
+            pageId={page?.id}
             scripts={resolveProjectScripts(settings, project)}
             onSaved={(design) => {
               const toastId = toastManager.add({
@@ -431,7 +457,7 @@ function ProjectDesigns(props: {
               });
             }}
           />
-        ) : loading || error !== null ? (
+        ) : loading || error !== null || page === null ? (
           <Empty>
             {error === null ? null : (
               <EmptyHeader>
@@ -446,11 +472,16 @@ function ProjectDesigns(props: {
           <>
             <DesignCanvasView
               environmentId={environmentId}
-              viewport={viewport}
-              designs={designs}
+              viewport={designViewportStore(environmentId, page.id)}
+              page={page}
+              pages={pages}
+              pageActions={pageActions}
+              designs={designs.filter(({ pageId }) => pageId === page.id)}
+              files={files}
+              fileDownloadUrl={fileDownloadUrl}
               canEdit={canEdit}
               pageUrl={pageUrl}
-              onChange={(changes) => void change(changes)}
+              onChange={(changes) => void change({ changes })}
               onComment={(about, element, comment) => ask(agentFor(about), about, element, comment)}
               onVariations={(design, options) =>
                 void (options.delegate
@@ -482,7 +513,8 @@ function ProjectDesigns(props: {
                       <EmptyDescription>
                         <T>
                           Save the screens you want to work on. Then select one, or a part of one,
-                          and say what should change. Every request can be its own agent.
+                          and say what should change. Drop in images, logos and other files to
+                          design from. Every request can be its own agent.
                         </T>
                       </EmptyDescription>
                     </EmptyHeader>
@@ -511,15 +543,35 @@ function ProjectDesigns(props: {
                 ),
               }}
             />
-            <div className="pointer-events-none absolute top-3 bottom-56 left-3 *:pointer-events-auto max-md:hidden">
+            <div className="absolute top-3 left-3 md:hidden">
+              <CanvasPageMenu
+                pages={pages}
+                designs={designs}
+                canEdit={canEdit}
+                actions={pageActions}
+              />
+            </div>
+            <div className="pointer-events-none absolute top-3 bottom-56 left-3 flex flex-col gap-2 *:pointer-events-auto max-md:hidden">
+              <nav
+                aria-label={gt`Canvas pages`}
+                className="surface-glass flex min-h-0 w-60 flex-col rounded-xl border p-1 shadow-lg"
+              >
+                <CanvasPageList
+                  pages={pages}
+                  designs={designs}
+                  canEdit={canEdit}
+                  actions={pageActions}
+                />
+              </nav>
               <DesignAgents
                 agents={agentViews}
+                pages={pages}
                 designs={designs}
                 openThreadId={search.agent ?? null}
                 canEdit={canEdit}
                 onOpen={openAgent}
-                onRemove={(threadId) => {
-                  release(threadId);
+                onRemove={({ threadId, pageId }) => {
+                  release(threadId, pageId);
                   if (threadId === search.agent) onSearch({ ...search, agent: undefined });
                 }}
               />

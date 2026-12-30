@@ -1,4 +1,4 @@
-import type { DesignCanvas, DesignChange } from "@t3tools/contracts/design";
+import type { CanvasPageChange, DesignCanvas, DesignChange } from "@t3tools/contracts/design";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import type * as Atom from "effect/reactivity/Atom";
 
@@ -38,6 +38,16 @@ export function createDesignEnvironmentAtoms<R, E>(
       tag: WS_METHODS.designsCapture,
       scheduler,
     }),
+    addFile: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:designs:add-file",
+      tag: WS_METHODS.designsAddFile,
+      scheduler,
+    }),
+    addPage: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:designs:add-page",
+      tag: WS_METHODS.designsAddPage,
+      scheduler,
+    }),
     assign: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:designs:assign",
       tag: WS_METHODS.designsAssign,
@@ -46,14 +56,32 @@ export function createDesignEnvironmentAtoms<R, E>(
   };
 }
 
-/** Shows a change before the server confirms it, so a dropped design does not jump back. */
-export function applyDesignChanges(
+export interface CanvasEdits {
+  readonly changes?: ReadonlyArray<DesignChange>;
+  readonly pages?: ReadonlyArray<CanvasPageChange>;
+}
+
+function applyPageChange(
+  pages: DesignCanvas["pages"],
+  { id, name, position, deleted }: CanvasPageChange,
+): DesignCanvas["pages"] {
+  const at = pages.findIndex((page) => page.id === id);
+  const page = pages[at];
+  if (page === undefined) return pages;
+  const next = pages.filter((other) => other.id !== id);
+  if (deleted !== true) next.splice(position ?? at, 0, { ...page, name: name ?? page.name });
+  return next;
+}
+
+/** Shows edits before the server confirms them, so a dropped design does not jump back. */
+export function applyCanvasEdits(
   canvas: DesignCanvas,
-  changes: ReadonlyArray<DesignChange>,
+  { changes = [], pages = [] }: CanvasEdits,
 ): DesignCanvas {
-  if (changes.length === 0) return canvas;
+  if (changes.length === 0 && pages.length === 0) return canvas;
   return {
     ...canvas,
+    pages: pages.reduce(applyPageChange, canvas.pages),
     designs: canvas.designs.flatMap((design) => {
       const edits = changes.filter((change) => change.id === design.id);
       if (edits.length === 0) return [design];

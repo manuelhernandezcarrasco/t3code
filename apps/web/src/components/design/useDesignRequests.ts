@@ -6,8 +6,8 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import type { ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { Design } from "@t3tools/contracts/design";
+import type { CanvasPageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { CanvasPage, Design } from "@t3tools/contracts/design";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import {
@@ -50,9 +50,17 @@ export function useDesignRequests(input: {
       description: errorDisplayMessage(error, messages) ?? gt`An error occurred.`,
     });
 
+  const release = (threadId: ThreadId, pageId: CanvasPageId) =>
+    void assign({
+      environmentId,
+      input: { projectId: project.id, threadId, pageId, designIds: null },
+    });
+
   /** Sends to `threadId`, or to a new agent when it is null. Resolves false when nothing was sent. */
   const send = async (request: {
     readonly threadId: ThreadId | null;
+    /** The page the user is on. */
+    readonly page: CanvasPage;
     readonly designs: ReadonlyArray<Design>;
     /** What to show as the subject, such as the title of the design. */
     readonly subject: string;
@@ -61,7 +69,7 @@ export function useDesignRequests(input: {
     readonly title?: string | undefined;
     readonly annotation: ReturnType<typeof designAnnotation>;
   }): Promise<boolean> => {
-    const { designs, text } = request;
+    const { designs, page, text } = request;
     const shell =
       request.threadId === null
         ? null
@@ -81,7 +89,12 @@ export function useDesignRequests(input: {
     if (shell === null) setStarting((current) => new Map(current).set(threadId, title));
     const assigned = await assign({
       environmentId,
-      input: { projectId: project.id, threadId, designIds: designs.map(({ id }) => id) },
+      input: {
+        projectId: project.id,
+        threadId,
+        pageId: page.id,
+        designIds: designs.map(({ id }) => id),
+      },
     });
     if (assigned._tag === "Failure") {
       if (!isAtomCommandInterrupted(assigned)) fail(squashAtomCommandFailure(assigned));
@@ -132,17 +145,11 @@ export function useDesignRequests(input: {
     });
     if (result._tag === "Success") return true;
     if (shell === null) {
-      void assign({
-        environmentId,
-        input: { projectId: project.id, threadId, designIds: null },
-      });
+      release(threadId, page.id);
     }
     if (!isAtomCommandInterrupted(result)) fail(squashAtomCommandFailure(result));
     return false;
   };
-
-  const release = (threadId: ThreadId) =>
-    void assign({ environmentId, input: { projectId: project.id, threadId, designIds: null } });
 
   return { send, release, starting };
 }

@@ -499,6 +499,9 @@ import {
   ScheduledTaskMutationResult,
 } from "./scheduledTask.ts";
 import {
+  CanvasPageAddInput,
+  CanvasPageAddResult,
+  DesignAddFileInput,
   DesignAddResult,
   DesignAssignInput,
   DesignCanvas,
@@ -739,6 +742,8 @@ export const WS_METHODS = {
   designsUpdate: "designs.update",
   designsCreate: "designs.create",
   designsCapture: "designs.capture",
+  designsAddFile: "designs.addFile",
+  designsAddPage: "designs.addPage",
   designsAssign: "designs.assign",
   homeWidgetsSubscribe: "homeWidgets.subscribe",
   homeWidgetsDelete: "homeWidgets.delete",
@@ -2768,6 +2773,18 @@ const WsDesignsCaptureRpc = Rpc.make(WS_METHODS.designsCapture, {
   error: Schema.Union([DesignError, EnvironmentAuthorizationError]),
 });
 
+const WsDesignsAddFileRpc = Rpc.make(WS_METHODS.designsAddFile, {
+  payload: DesignAddFileInput,
+  success: DesignAddResult,
+  error: Schema.Union([DesignError, EnvironmentAuthorizationError]),
+});
+
+const WsDesignsAddPageRpc = Rpc.make(WS_METHODS.designsAddPage, {
+  payload: CanvasPageAddInput,
+  success: CanvasPageAddResult,
+  error: Schema.Union([DesignError, EnvironmentAuthorizationError]),
+});
+
 const WsDesignsAssignRpc = Rpc.make(WS_METHODS.designsAssign, {
   payload: DesignAssignInput,
   error: Schema.Union([DesignError, EnvironmentAuthorizationError]),
@@ -2966,6 +2983,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsDesignsUpdateRpc,
   WsDesignsCreateRpc,
   WsDesignsCaptureRpc,
+  WsDesignsAddFileRpc,
+  WsDesignsAddPageRpc,
   WsDesignsAssignRpc,
   WsHomeWidgetsSubscribeRpc,
   WsHomeWidgetsDeleteRpc,

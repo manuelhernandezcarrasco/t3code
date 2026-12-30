@@ -1,5 +1,5 @@
-import { type ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { Design, DesignAgent } from "@t3tools/contracts/design";
+import { type CanvasPageId, type ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { CanvasPage, Design, DesignAgent } from "@t3tools/contracts/design";
 import type { PreviewAnnotationPayload } from "@t3tools/contracts/ipc";
 import type { ProjectScript } from "@t3tools/contracts/project";
 import {
@@ -32,6 +32,8 @@ const DESIGN_MAX_ZOOM = 4;
 const FIT_MAX_ZOOM = 1;
 /** Every live page costs memory and may animate, so only the closest ones run. */
 const MAX_LIVE_DESIGNS = 24;
+/** A picture costs only its pixels, so a whole mood board can show. */
+const MAX_LIVE_FILES = 150;
 
 const clampZoom = (zoom: number) => Math.min(DESIGN_MAX_ZOOM, Math.max(DESIGN_MIN_ZOOM, zoom));
 
@@ -75,7 +77,7 @@ const overlaps = (a: Box, b: Box) =>
 
 /** The designs whose pages should run: on screen or one screen away, closest to the middle first. */
 export function liveDesignIds(
-  boxes: ReadonlyArray<Box & { readonly id: string }>,
+  boxes: ReadonlyArray<Box & { readonly id: string; readonly isFile: boolean }>,
   viewport: DesignViewport,
   size: Size,
 ): ReadonlyArray<string> {
@@ -97,11 +99,36 @@ export function liveDesignIds(
       Math.max(box.x - middle.x, 0, middle.x - box.x - box.width),
       Math.max(box.y - middle.y, 0, middle.y - box.y - box.height),
     );
-  return boxes
+  const closest = boxes
     .filter((box) => overlaps(box, near))
-    .sort((a, b) => distance(a) - distance(b))
-    .slice(0, MAX_LIVE_DESIGNS)
-    .map((box) => box.id);
+    .sort((a, b) => distance(a) - distance(b));
+  return [
+    ...closest.filter(({ isFile }) => !isFile).slice(0, MAX_LIVE_DESIGNS),
+    ...closest.filter(({ isFile }) => isFile).slice(0, MAX_LIVE_FILES),
+  ].map((box) => box.id);
+}
+
+const FILE_GAP = 40;
+/** Room for a file's name when zoomed out. */
+const FILE_ROW_GAP = 80;
+
+/** Files added together, in rows about as wide as they are tall, from their top left corner. */
+export function arrangeDesignFiles(sizes: ReadonlyArray<Size>): ReadonlyArray<Box> {
+  const columns = Math.ceil(Math.sqrt(sizes.length));
+  let x = 0;
+  let y = 0;
+  let rowHeight = 0;
+  return sizes.map((size, index) => {
+    if (index > 0 && index % columns === 0) {
+      x = 0;
+      y += rowHeight + FILE_ROW_GAP;
+      rowHeight = 0;
+    }
+    const box = { ...size, x, y };
+    x += size.width + FILE_GAP;
+    rowHeight = Math.max(rowHeight, size.height);
+    return box;
+  });
 }
 
 export function designIdsInside(
@@ -150,11 +177,15 @@ export const designAppThreadId = (projectId: ProjectId) => ThreadId.make(`design
 export function designRequestAgent(
   agents: ReadonlyArray<DesignAgent>,
   designs: ReadonlyArray<Pick<Design, "id">>,
+  pageId: CanvasPageId,
   shown: ThreadId | null,
 ): ThreadId | null {
   const about = new Set<string>(designs.map(({ id }) => id));
   const matching = agents.filter(
-    ({ designIds }) => designIds.length === about.size && designIds.every((id) => about.has(id)),
+    (agent) =>
+      agent.designIds.length === about.size &&
+      agent.designIds.every((id) => about.has(id)) &&
+      (about.size > 0 || agent.pageId === pageId),
   );
   if (matching.some(({ threadId }) => threadId === shown)) return shown;
   return about.size === 0 ? null : (matching.at(-1)?.threadId ?? null);
@@ -206,7 +237,11 @@ export const DESIGN_SCREENS_REQUEST =
 export const DESIGN_SYSTEM_REQUEST =
   "Draw this project's design system as one sheet on the design canvas, titled \"Design system\". Take the colors, type, radii and shadows from the `system` in design_list and from the project's own tokens, and show its buttons, inputs, cards and other shared components in their real states. Look at the saved screens with design_read first. Do not invent a new style.";
 
-export function designBuildRequest(designs: ReadonlyArray<Design>, note: string): string {
+const isFile = ({ file }: Design) => file !== null;
+const isDrawn = ({ file }: Design) => file === null;
+
+export function designBuildRequest(selected: ReadonlyArray<Design>, note: string): string {
+  const designs = selected.filter(isDrawn);
   return [
     `Build ${nameDesigns(designs)} in this project. Look at ${
       designs.length === 1 ? "it" : "each of them"
@@ -215,17 +250,30 @@ export function designBuildRequest(designs: ReadonlyArray<Design>, note: string)
   ].join("\n\n");
 }
 
-function designScope(designs: ReadonlyArray<Design>, element: DesignElement | null): string {
-  if (designs.length === 0) {
+function designScope(
+  page: CanvasPage,
+  selected: ReadonlyArray<Design>,
+  element: DesignElement | null,
+): string {
+  const designs = selected.filter(isDrawn);
+  const files = selected.filter(isFile);
+  const pageRef = `the canvas page "${page.name}" (${page.id})`;
+  if (selected.length === 0) {
     return [
-      "This is about the whole design canvas. design_list shows what is on it.",
-      "Other agents may be working on some of the designs.",
+      `This is about ${pageRef}. design_list with that pageId shows what is on it.`,
+      "Draw anything new on that page. Other agents may be working on some of the designs.",
     ].join(" ");
   }
   const subject =
     element === null ? nameDesigns(designs) : `the element below in ${nameDesigns(designs)}`;
   return [
-    `This is about ${subject}.`,
+    ...(designs.length === 0 ? [] : [`This is about ${subject}.`]),
+    ...(files.length === 0
+      ? []
+      : [
+          `Work from ${files.length === 1 ? "this file" : "these files"} on the canvas: ${nameDesigns(files)}. Open each with design_read first. To show one in a design, use its t3-design: address as the URL. Leave the files themselves as they are.`,
+        ]),
+    `Draw anything new on ${pageRef}.`,
     "Leave other designs on the canvas as they are; other agents may be working on them.",
   ].join(" ");
 }
@@ -234,6 +282,8 @@ function designScope(designs: ReadonlyArray<Design>, element: DesignElement | nu
 export function designAnnotation(input: {
   readonly id: string;
   readonly createdAt: string;
+  /** The page the user is looking at. */
+  readonly page: CanvasPage;
   readonly designs: ReadonlyArray<Design>;
   readonly element: DesignElement | null;
   readonly comment: string;
@@ -241,12 +291,12 @@ export function designAnnotation(input: {
   const [design] = input.designs;
   const pageUrl = design === undefined ? DESIGN_CANVAS_URL : designPageUrl(design.id);
   const pageTitle =
-    design === undefined ? "Design canvas" : input.designs.map(({ title }) => title).join(", ");
+    design === undefined ? input.page.name : input.designs.map(({ title }) => title).join(", ");
   return {
     id: input.id,
     pageUrl,
     pageTitle,
-    comment: [input.comment, designScope(input.designs, input.element)]
+    comment: [input.comment, designScope(input.page, input.designs, input.element)]
       .filter((part) => part !== "")
       .join("\n\n"),
     elements:

@@ -1,8 +1,12 @@
 import {
+  type CanvasPage,
   type Design,
+  DESIGN_FILE_MIN_WIDTH,
   DESIGN_MAX_WIDTH,
   DESIGN_MIN_WIDTH,
   type DesignChange,
+  type DesignFile,
+  type DesignRevision,
 } from "@t3tools/contracts/design";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ContextMenuItem, ContextMenuSource } from "@t3tools/contracts/ipc";
@@ -16,10 +20,16 @@ import {
   zoomDesignViewport,
 } from "@t3tools/client-runtime/design-canvas";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { type DesignElement, designPageUrl, tidyDesigns } from "@t3tools/shared/design";
+import {
+  type DesignElement,
+  designHeight,
+  designPageUrl,
+  placeDesign,
+  tidyDesigns,
+} from "@t3tools/shared/design";
 import { htmlRenderFileName } from "@t3tools/shared/htmlRender";
 import { formatModelSlugName } from "@t3tools/shared/model";
-import { plural, useGT, useMessages } from "gt-react";
+import { plural, T, useGT, useMessages } from "gt-react";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
@@ -43,6 +53,8 @@ import { downloadTextFile } from "~/proposedPlan";
 import { textDirection } from "~/textDirection";
 import { formatShortTimestamp } from "~/timestampFormat";
 
+import { downloadMedia } from "../media/mediaContent";
+import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 import { designElementAt } from "./designHitTest";
 import { DesignFrame } from "./DesignFrame";
@@ -50,7 +62,9 @@ import { readDesignPage } from "./designPageSource";
 import { DesignRequestBar } from "./DesignRequestBar";
 import { DesignToolbar, type DesignTool } from "./DesignToolbar";
 import type { DesignViewportState, DesignViewportStore } from "./designViewportStore";
+import type { CanvasPages } from "./useCanvasPages";
 import type { DesignAgentView } from "./useDesignAgents";
+import type { DesignFilesPlace, useDesignFiles } from "./useDesignFiles";
 
 interface Point {
   readonly x: number;
@@ -90,9 +104,9 @@ const LABEL_ZOOM = 0.15;
 const DOT_SPACING = 24;
 const FIT_INSET = { x: 32, top: 56, bottom: 72 };
 const SELECTION_INSET = { x: 32, top: 56, bottom: 232 };
-/** Keeps designs clear of the agents list, where there is room beside it. */
-const AGENTS_WIDTH = 240;
-const AGENTS_INSET_MIN_WIDTH = 640;
+/** Keeps designs clear of the pages and agents, where there is room beside them. */
+const LISTS_WIDTH = 240;
+const LISTS_INSET_MIN_WIDTH = 640;
 
 const TOOL_KEYS: Readonly<Record<string, DesignTool>> = {
   v: "select",
@@ -122,6 +136,10 @@ type MenuAction =
   | "zoom"
   | "rename"
   | "duplicate"
+  | `page:${string}`
+  | "move"
+  | "new-page"
+  | "download-file"
   | "copy-reference"
   | "copy-html"
   | "download"
@@ -132,9 +150,15 @@ type MenuAction =
 export function DesignCanvasView(props: {
   readonly environmentId: EnvironmentId;
   readonly viewport: DesignViewportStore;
+  readonly page: CanvasPage;
+  readonly pages: ReadonlyArray<CanvasPage>;
+  readonly pageActions: CanvasPages;
+  /** The designs on `page`. */
   readonly designs: ReadonlyArray<Design>;
+  readonly files: ReturnType<typeof useDesignFiles>;
   readonly canEdit: boolean;
   readonly pageUrl: (attachmentId: string, title: string) => Promise<string | null>;
+  readonly fileDownloadUrl: (attachmentId: string, file: DesignFile) => Promise<string | null>;
   readonly onChange: (changes: ReadonlyArray<DesignChange>) => void;
   readonly onComment: (
     designs: ReadonlyArray<Design>,
@@ -161,13 +185,17 @@ export function DesignCanvasView(props: {
   const gt = useGT();
   const messages = useMessages();
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
-  const { canEdit, designs, viewport, onChange, workspace } = props;
+  const { canEdit, designs, files, page, pageActions, viewport, onChange, workspace } = props;
+  const uploads = files.uploads.filter(({ pageId }) => pageId === page.id);
+  const filesRef = useRef<HTMLInputElement>(null);
+  const [dropping, setDropping] = useState(false);
   const surfaceRef = useRef<HTMLDivElement>(null);
   const askRef = useRef<HTMLTextAreaElement>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [tool, setTool] = useState<DesignTool>("select");
   const [spaceHeld, setSpaceHeld] = useState(false);
-  const [selection, setSelection] = useState<ReadonlyArray<string>>([]);
+  const [picks, setSelection] = useState<ReadonlyArray<string>>([]);
+  const selection = picks.filter((id) => designs.some((design) => design.id === id));
   const [picked, setPicked] = useState<PickedElement | null>(null);
   const [hovered, setHovered] = useState<PickedElement | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -182,6 +210,7 @@ export function DesignCanvasView(props: {
   const placed = designs.map((design) => {
     const revision = shownDesignRevision(design);
     const by = moving?.ids.includes(design.id) ? moving.by : { x: 0, y: 0 };
+    const width = resizing?.id === design.id ? resizing.width : design.width;
     return {
       id: design.id as string,
       group: design.group,
@@ -189,8 +218,13 @@ export function DesignCanvasView(props: {
       attachmentId: revision?.attachmentId ?? "",
       x: design.x + by.x,
       y: design.y + by.y,
-      width: resizing?.id === design.id ? resizing.width : design.width,
-      height: heights[revision?.attachmentId ?? ""] ?? revision?.height ?? 0,
+      isFile: design.file !== null,
+      width,
+      height: designHeight({
+        file: design.file,
+        width,
+        height: heights[revision?.attachmentId ?? ""] ?? revision?.height ?? 0,
+      }),
     };
   });
   const liveKey = useStore(viewport, (at) => liveDesignIds(placed, at, size).toSorted().join("\n"));
@@ -208,16 +242,14 @@ export function DesignCanvasView(props: {
     viewport.setState({ x: next.x, y: next.y, zoom: next.zoom, fitted });
   const fit = (ids?: ReadonlyArray<string>) => {
     const inset = ids === undefined && workspace === undefined ? FIT_INSET : SELECTION_INSET;
-    const besideAgents =
-      workspace !== undefined && workspace.agents.length > 0 && size.width >= AGENTS_INSET_MIN_WIDTH
-        ? AGENTS_WIDTH
-        : 0;
+    const besideLists =
+      workspace !== undefined && size.width >= LISTS_INSET_MIN_WIDTH ? LISTS_WIDTH : 0;
     const next = fitDesignViewport(
       ids === undefined ? placed : placed.filter(({ id }) => ids.includes(id)),
-      { width: size.width - besideAgents, height: size.height },
+      { width: size.width - besideLists, height: size.height },
       inset,
     );
-    if (next !== null) setViewport({ ...next, x: next.x + besideAgents }, ids ?? true);
+    if (next !== null) setViewport({ ...next, x: next.x + besideLists }, ids ?? true);
   };
   const middle = { x: size.width / 2, y: size.height / 2 };
   const zoomBy = (factor: number, at: Point = middle) => {
@@ -250,17 +282,19 @@ export function DesignCanvasView(props: {
   const focusSurface = () => surfaceRef.current?.focus({ preventScroll: true });
 
   const boundsKey = JSON.stringify([
+    page.id,
     size,
     placed.map(({ x, y, width, height }) => [x, y, width, height]),
   ]);
-  const reveal = useStore(viewport, (state) => state.reveal);
+  const reveal = pageActions.revealing;
   const fitIfFollowing = useStableCallback(
     (_bounds: string, reveal: ReadonlyArray<string> | null) => {
-      const revealed = designs.filter(({ id }) => reveal?.includes(id)).map(({ id }) => id);
-      if (size.width > 0 && reveal !== null && revealed.length === reveal.length) {
+      if (size.width > 0 && reveal !== null) {
+        // Some may have been moved to another page since.
+        const revealed = designs.filter(({ id }) => reveal.includes(id)).map(({ id }) => id);
         select(revealed);
-        fit(revealed);
-        viewport.setState({ reveal: null });
+        if (revealed.length > 0) fit(revealed);
+        pageActions.revealed();
         if (workspace !== undefined) askRef.current?.focus({ preventScroll: true });
         return;
       }
@@ -270,6 +304,20 @@ export function DesignCanvasView(props: {
   );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- writes the external viewport store when the panel or the designs change size
   useLayoutEffect(() => fitIfFollowing(boundsKey, reveal), [boundsKey, reveal, fitIfFollowing]);
+
+  const addFiles = (chosen: ReadonlyArray<File>, at: Point | null) => {
+    if (!canEdit || chosen.length === 0) return;
+    const place: DesignFilesPlace = (block) =>
+      at === null
+        ? placeDesign(placed, null, block)
+        : { x: at.x - block.width / 2, y: at.y - block.height / 2 };
+    void files.add(page.id, chosen, place).then((ids) => {
+      if (ids.length === 0) return;
+      // Selected, so the next request can already work from them.
+      if (at === null) pageActions.reveal(ids);
+      else select(ids);
+    });
+  };
 
   /** A pointer's place on screen, inside the canvas. */
   const onScreen = (event: { readonly clientX: number; readonly clientY: number }): Point => {
@@ -325,7 +373,10 @@ export function DesignCanvasView(props: {
     const count = removed.length;
     const toastId = toastManager.add({
       type: "info",
-      title: gt`${plural({ count }, { one: "Design deleted", other: "Designs deleted" })}`,
+      title:
+        count === 1
+          ? gt`Deleted ${{ title: removed[0]?.title ?? "" }}`
+          : gt`${plural({ count }, { one: "Design deleted", other: "Designs deleted" })}`,
       actionProps: {
         children: gt`Undo`,
         onClick: () => {
@@ -335,14 +386,23 @@ export function DesignCanvasView(props: {
       },
     });
   };
-  const withPage = (design: Design, use: (html: string) => void | Promise<unknown>) => {
+  const withPage = (design: Design, use: (html: string) => void | Promise<unknown>) =>
+    withUrl(
+      design,
+      ({ attachmentId }) => props.pageUrl(attachmentId, design.title),
+      async (url) => use(await readDesignPage(url)),
+    );
+  const withUrl = (
+    design: Design,
+    urlOf: (revision: DesignRevision) => Promise<string | null>,
+    use: (url: string) => Promise<unknown>,
+  ) => {
     const revision = shownDesignRevision(design);
     if (revision === undefined) return;
-    void props
-      .pageUrl(revision.attachmentId, design.title)
+    void urlOf(revision)
       .then(async (url) => {
         if (url === null) throw new Error(gt`Reconnect to the environment and try again.`);
-        await use(await readDesignPage(url));
+        await use(url);
       })
       .catch((error: unknown) => {
         toastManager.add({
@@ -387,8 +447,39 @@ export function DesignCanvasView(props: {
             ...(canEdit && workspace !== undefined
               ? [{ id: "duplicate" as const, label: gt`Duplicate` }]
               : []),
+          ]
+        : []),
+      ...(canEdit
+        ? [
+            {
+              id: "move" as const,
+              label: gt`Move to page`,
+              children: [
+                ...props.pages
+                  .filter(({ id }) => id !== page.id)
+                  .map(({ id, name }) => ({ id: `page:${id}` as const, label: name })),
+                {
+                  id: "new-page" as const,
+                  label: gt`New page`,
+                  separatorBefore: props.pages.length > 1,
+                },
+              ],
+            },
+          ]
+        : []),
+      ...(only && design.file === null
+        ? [
             { id: "copy-html" as const, label: gt`Copy HTML`, separatorBefore: true },
             { id: "download" as const, label: gt`Download HTML` },
+          ]
+        : []),
+      ...(only && design.file !== null
+        ? [
+            {
+              id: "download-file" as const,
+              label: gt({ context: "verb, saves a file" })`Download`,
+              separatorBefore: true,
+            },
           ]
         : []),
       { id: "copy-reference", label: gt`Copy reference for a chat` },
@@ -396,7 +487,9 @@ export function DesignCanvasView(props: {
         ? [
             {
               id: "delete" as const,
-              label: gt`${plural({ count }, { one: "Delete design", other: "Delete designs" })}`,
+              label: targets.some(({ file }) => file !== null)
+                ? gt`Delete`
+                : gt`${plural({ count }, { one: "Delete design", other: "Delete designs" })}`,
               destructive: true,
               separatorBefore: true,
             },
@@ -407,6 +500,14 @@ export function DesignCanvasView(props: {
     if (action === null) return;
     if (action.startsWith("revision:")) {
       onChange([{ id: design.id, revision: Number(action.slice("revision:".length)) }]);
+      return;
+    }
+    if (action.startsWith("page:") || action === "new-page") {
+      const target =
+        action === "new-page"
+          ? await pageActions.add()
+          : props.pages.find(({ id }) => id === action.slice("page:".length));
+      if (target) onChange(targets.map(({ id }) => ({ id, pageId: target.id })));
       return;
     }
     switch (action) {
@@ -422,6 +523,15 @@ export function DesignCanvasView(props: {
         );
       case "copy-html":
         return withPage(design, (html) => writeTextToClipboard(html));
+      case "download-file":
+        return withUrl(
+          design,
+          ({ attachmentId }) =>
+            design.file === null
+              ? Promise.resolve(null)
+              : props.fileDownloadUrl(attachmentId, design.file),
+          (url) => downloadMedia(url, design.file?.name ?? design.title),
+        );
       case "download":
         return withPage(design, (html) =>
           downloadTextFile(htmlRenderFileName(design.title), html, "text/html"),
@@ -503,9 +613,11 @@ export function DesignCanvasView(props: {
       }
       case "resize": {
         const width = Math.round(current.width + onCanvas(at).x - current.from.x);
+        const isFile = placed.some((design) => design.id === current.id && design.isFile);
+        const least = isFile ? DESIGN_FILE_MIN_WIDTH : DESIGN_MIN_WIDTH;
         return setResizing({
           id: current.id,
-          width: Math.min(DESIGN_MAX_WIDTH, Math.max(DESIGN_MIN_WIDTH, width)),
+          width: Math.min(DESIGN_MAX_WIDTH, Math.max(least, width)),
         });
       }
       case "press": {
@@ -640,6 +752,14 @@ export function DesignCanvasView(props: {
         if (!canEdit) return false;
         props.onNew();
         return true;
+      case "i":
+        if (!canEdit) return false;
+        filesRef.current?.click();
+        return true;
+      case "PageUp":
+      case "PageDown":
+        pageActions.step(key === "PageDown" ? 1 : -1);
+        return true;
       case "+":
       case "=":
         zoomBy(1.25);
@@ -726,7 +846,45 @@ export function DesignCanvasView(props: {
   });
 
   return (
-    <div className="relative min-h-0 flex-1 overflow-hidden bg-muted/40">
+    <div
+      className="relative min-h-0 flex-1 overflow-hidden bg-muted/40"
+      onDragOver={(event) => {
+        if (!canEdit || !event.dataTransfer.types.includes("Files")) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "copy";
+        setDropping(true);
+      }}
+      onDragLeave={(event) => {
+        const { relatedTarget } = event;
+        if (isElementOfAnyWindow(relatedTarget) && event.currentTarget.contains(relatedTarget)) {
+          return;
+        }
+        setDropping(false);
+      }}
+      onDrop={(event) => {
+        setDropping(false);
+        if (!canEdit || !event.dataTransfer.types.includes("Files")) return;
+        event.preventDefault();
+        addFiles([...event.dataTransfer.files], onCanvas(onScreen(event)));
+        focusSurface();
+      }}
+      onPaste={(event) => {
+        const pasted = [...event.clipboardData.files];
+        if (!canEdit || pasted.length === 0) return;
+        event.preventDefault();
+        addFiles(pasted, null);
+      }}
+    >
+      <input
+        ref={filesRef}
+        type="file"
+        multiple
+        hidden
+        onChange={(event) => {
+          addFiles([...(event.currentTarget.files ?? [])], null);
+          event.currentTarget.value = "";
+        }}
+      />
       <div
         ref={attachSurface}
         role="application"
@@ -754,6 +912,7 @@ export function DesignCanvasView(props: {
           const id = target === null ? null : designUnder(target);
           if (target === null || id === null || tool !== "select" || !canEdit) return;
           if (target.closest("[data-design-label]") !== null) setRenaming(id);
+          else if (placed.some((design) => design.id === id && design.isFile)) fit([id]);
           else pick(id, onScreen(event));
         }}
         onContextMenu={(event) => {
@@ -798,7 +957,11 @@ export function DesignCanvasView(props: {
               hovered={hovered?.id === design.id ? hovered.element : null}
               picked={pickedHere?.id === design.id ? pickedHere.element : null}
               resizable={
-                canEdit && tool === "select" && selected.length === 1 && selected[0] === design
+                canEdit &&
+                tool === "select" &&
+                selected.length === 1 &&
+                selected[0] === design &&
+                (design.file === null || design.file.width !== null)
               }
               renaming={renaming === design.id}
               onRename={onRename}
@@ -809,6 +972,28 @@ export function DesignCanvasView(props: {
                 NO_AGENTS
               }
             />
+          ))}
+          {uploads.map((upload) => (
+            <div
+              key={upload.key}
+              role="status"
+              aria-label={gt`Adding ${{ name: upload.name }}`}
+              className="pointer-events-none absolute flex items-center justify-center bg-muted outline outline-info outline-dashed"
+              style={{
+                left: upload.x,
+                top: upload.y,
+                width: upload.width,
+                height: upload.height,
+                outlineWidth: "calc(2px * var(--design-scale))",
+              }}
+            >
+              {upload.preview === null ? null : (
+                <img src={upload.preview} alt="" className="size-full object-contain opacity-50" />
+              )}
+              <span className="absolute" style={{ transform: "scale(var(--design-scale))" }}>
+                <Spinner />
+              </span>
+            </div>
           ))}
           {designRows(placed).map((row) => (
             <div
@@ -839,7 +1024,14 @@ export function DesignCanvasView(props: {
           )}
         </div>
       </div>
-      {designs.length === 0 && workspace !== undefined ? (
+      {dropping ? (
+        <div className="pointer-events-none absolute inset-1 z-10 flex items-start justify-center rounded-lg bg-info/5 pt-14 outline-2 outline-info outline-dashed">
+          <span className="surface-glass rounded-full border px-3 py-1.5 font-medium text-sm shadow-lg">
+            <T>Drop to add to this page</T>
+          </span>
+        </div>
+      ) : null}
+      {designs.length === 0 && uploads.length === 0 && workspace !== undefined ? (
         <div className="absolute inset-x-0 top-0 bottom-56 flex flex-col overflow-y-auto">
           {workspace.empty}
         </div>
@@ -861,6 +1053,7 @@ export function DesignCanvasView(props: {
             askControls={workspace?.askControls(selected)}
             designs={selected}
             element={pickedHere?.element ?? null}
+            pageName={page.name}
             onSend={(comment) => props.onComment(selected, pickedHere?.element ?? null, comment)}
             onVariations={(count, delegate, direction) =>
               props.onVariations(selected[0]!, { count, delegate, direction })
@@ -893,6 +1086,7 @@ export function DesignCanvasView(props: {
           onFit={() => fit()}
           onTidy={tidy}
           onNew={props.onNew}
+          onAddFiles={() => filesRef.current?.click()}
           onOpenWorkspace={props.onOpenWorkspace}
         />
       </div>

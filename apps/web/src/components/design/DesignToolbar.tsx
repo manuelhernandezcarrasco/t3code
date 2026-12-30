@@ -1,6 +1,7 @@
 import { useGT } from "gt-react";
 import {
   HandIcon,
+  ImagePlusIcon,
   LayoutGridIcon,
   MaximizeIcon,
   MessageCirclePlusIcon,
@@ -50,6 +51,7 @@ export function DesignToolbar(props: {
   readonly onFit: () => void;
   readonly onTidy: () => void;
   readonly onNew: () => void;
+  readonly onAddFiles: () => void;
   readonly onOpenWorkspace?: (() => void) | undefined;
 }) {
   const gt = useGT();
@@ -116,6 +118,20 @@ export function DesignToolbar(props: {
             }
           />
           <Hint
+            label={gt`Add images and files`}
+            shortcut="I"
+            trigger={
+              <Button
+                aria-label={gt`Add images and files`}
+                size="icon-sm"
+                variant="ghost"
+                onClick={props.onAddFiles}
+              >
+                <ImagePlusIcon />
+              </Button>
+            }
+          />
+          <Hint
             label={gt`Tidy up`}
             trigger={
               <Button
@@ -137,7 +153,7 @@ export function DesignToolbar(props: {
         trigger={
           <Button
             aria-label={gt`Zoom out`}
-            className="@max-sm:hidden"
+            className="@max-md:hidden"
             size="icon-sm"
             variant="ghost"
             onClick={() => props.onZoom(1 / 1.25)}
@@ -166,7 +182,7 @@ export function DesignToolbar(props: {
         trigger={
           <Button
             aria-label={gt`Zoom in`}
-            className="@max-sm:hidden"
+            className="@max-md:hidden"
             size="icon-sm"
             variant="ghost"
             onClick={() => props.onZoom(1.25)}

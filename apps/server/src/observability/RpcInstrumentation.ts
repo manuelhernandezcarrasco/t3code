@@ -137,6 +137,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.designsUpdate]: "designs",
   [WS_METHODS.designsCreate]: "designs",
   [WS_METHODS.designsCapture]: "designs",
+  [WS_METHODS.designsAddFile]: "designs",
+  [WS_METHODS.designsAddPage]: "designs",
   [WS_METHODS.designsAssign]: "designs",
   [WS_METHODS.homeWidgetsSubscribe]: "homeWidgets",
   [WS_METHODS.homeWidgetsDelete]: "homeWidgets",

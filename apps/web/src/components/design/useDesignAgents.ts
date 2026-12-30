@@ -22,13 +22,23 @@ export function useDesignAgents(
       .filter((shell) => shell.environmentId === environmentId)
       .map((shell) => [shell.id, shell] as const),
   );
-  return agents.flatMap(({ threadId, designIds }) => {
+  return agents.flatMap(({ threadId, pageId, designIds }) => {
     const shell = threads.get(threadId);
     if (shell === undefined) {
       const title = starting.get(threadId);
       return title === undefined
         ? []
-        : [{ threadId, designIds, title, provider: undefined, status: null, working: true }];
+        : [
+            {
+              threadId,
+              pageId,
+              designIds,
+              title,
+              provider: undefined,
+              status: null,
+              working: true,
+            },
+          ];
     }
     // Finished with, as far as the user is concerned; the thread still opens from the sidebar.
     if (shell.archivedAt !== null || shell.settledOverride === "settled") return [];
@@ -36,6 +46,7 @@ export function useDesignAgents(
     return [
       {
         threadId,
+        pageId,
         designIds,
         title: shell.title,
         provider: providers.find(

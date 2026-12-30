@@ -2,7 +2,7 @@
 
 Start from the app you already have. Save its screens onto one canvas, then ask as many agents as you like to work on them at the same time.
 
-Open it from the sidebar (**T3 Design**) or the command palette (**Open T3 Design**). Each project has one canvas, shared by all of its threads. Inside a thread, the same canvas opens from the right panel's **+** menu or with `mod+alt+c`. T3 Design works on web and desktop, with every provider that can use T3 Code's tools. On mobile, each design an agent draws shows in the chat instead.
+Open it from the sidebar (**T3 Design**) or the command palette (**Open T3 Design**). Each project has one canvas, split into as many pages as you like and shared by all of its threads. Inside a thread, the same canvas opens from the right panel's **+** menu or with `mod+alt+c`. T3 Design works on web and desktop, with every provider that can use T3 Code's tools. On mobile, each design an agent draws shows in the chat instead.
 
 ## Save screens from your app
 
@@ -16,13 +16,25 @@ With each screen you save, **Design system** collects the colors, type, corners,
 
 You can also start with an empty screen, duplicate one, or ask an agent to save the screens for you.
 
+## Organize with pages
+
+Give each flow, feature, or round of ideas its own page. Choose **+** next to **Pages** to add one, and right-click a page to rename, duplicate, reorder, or delete it. Deleting a page takes its designs with it, and **Undo** brings all of them back.
+
+To move something, right-click it and choose **Move to page**. `Page Up` and `Page Down` switch pages. Agents see the pages too, so you can ask one to sort your screens or to draw on a page by name.
+
+## Add images and files
+
+Drop files onto the canvas, paste a copied image, or press `I` to choose some. Logos, photos, moodboards, fonts, briefs, and spreadsheets can all sit next to your designs. Images and videos show as they are, and anything else shows as a card. Each file can be up to 50 MB.
+
+Select what you added and say what to make from it: "a landing page in this style, with this logo". Agents can look at the images, read text files, and place your files in the pages they draw. An agent with full access can also add files from your computer or your project.
+
 ## Ask agents for changes
 
 Select what you want to work on and say what should change. The request bar always names the subject:
 
 - **One or more screens**: Click a screen. Shift-click adds more.
 - **One part of a screen**: Double-click it, or press `C` and click it.
-- **The whole canvas**: Select nothing.
+- **The whole page**: Select nothing.
 
 Each request starts a new agent unless one is already working on the same screens. You do not have to wait: select another screen and ask for something else. The list on the left shows every agent, what it works on, and whether it needs you. Click one to read along or reply. Each agent is an ordinary thread, so you also find it in the sidebar.
 
@@ -48,5 +60,6 @@ To use a design in another thread, right-click it, choose **Copy reference for a
 
 - A saved screen keeps its look but not its scripts, so menus and forms in it no longer work.
 - Two agents can change the same screen. The last version wins, and the others stay under **Versions**.
+- A design keeps its own copy of the images in it. Deleting a file from the canvas does not change the designs that use it.
 - Designs run sandboxed, away from your T3 Code session, like [visual replies](./html-renders.md).
 - If the canvas is not offered, update the T3 server you are connected to.

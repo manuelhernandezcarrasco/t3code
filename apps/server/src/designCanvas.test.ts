@@ -80,13 +80,16 @@ it.layer(layer)("DesignCanvasService", (it) => {
         );
       assert.deepStrictEqual(yield* working, { one: [first.id], two: [variant.id, other.id] });
 
-      yield* designs.assign({ projectId, threadId: one, designIds: [] });
-      yield* designs.update(projectId, [
-        { id: variant.id, deleted: true },
-        { id: other.id, deleted: true },
-      ]);
+      const { pageId } = first;
+      yield* designs.assign({ projectId, threadId: one, pageId, designIds: [] });
+      yield* designs.update(projectId, {
+        changes: [
+          { id: variant.id, deleted: true },
+          { id: other.id, deleted: true },
+        ],
+      });
       assert.deepStrictEqual(yield* working, { one: [] });
-      yield* designs.assign({ projectId, threadId: one, designIds: null });
+      yield* designs.assign({ projectId, threadId: one, pageId, designIds: null });
       assert.deepStrictEqual(yield* working, {});
     }),
   );
@@ -108,6 +111,83 @@ it.layer(layer)("DesignCanvasService", (it) => {
       assert.deepStrictEqual((yield* designs.list(gone)).designs, []);
       assert.deepStrictEqual(yield* designs.forgetDeletedProjects, ["gone-page"]);
       assert.strictEqual((yield* designs.get(stays.id)).projectId, kept);
+    }),
+  );
+
+  it.effect("splits a canvas into pages that are copied, moved to, deleted and restored", () =>
+    Effect.gen(function* () {
+      const designs = yield* DesignCanvas.DesignCanvasService;
+      const projectId = ProjectId.make("paged");
+      const canvas = designs.list(projectId);
+      const [first] = (yield* canvas).pages;
+      assert.isDefined(first);
+
+      const home = yield* designs.save({ projectId, title: "Home", ...page("home", "drawer") });
+      assert.strictEqual(home.pageId, first!.id);
+      const logo = yield* designs.save({
+        projectId,
+        page: "References",
+        title: "logo.png",
+        ...page("logo"),
+        file: { name: "logo.png", mimeType: "image/png", sizeBytes: 9, width: 400, height: 200 },
+        at: { x: 40, y: 60 },
+      });
+      assert.deepStrictEqual([logo.x, logo.y], [40, 60]);
+      const [, references] = (yield* canvas).pages;
+      assert.strictEqual(references?.name, "References");
+      // A name finds its page again, and an agent goes on where it was last asked.
+      const drawnBy = { threadId: ThreadId.make("drawer"), model: null };
+      yield* designs.assign({ projectId, ...drawnBy, pageId: references!.id, designIds: [] });
+      const next = yield* designs.save({ projectId, title: "Next", ...page("next"), drawnBy });
+      assert.strictEqual(next.pageId, references!.id);
+      const stale = yield* designs
+        .save({ projectId, page: "canvas-page:gone", title: "Lost", ...page("lost") })
+        .pipe(Effect.flip);
+      assert.include(stale.message, "no page");
+
+      const copy = yield* designs.addPage({ projectId, name: "Copy", copyOf: references!.id });
+      assert.deepStrictEqual(
+        (yield* canvas).designs
+          .filter(({ pageId }) => pageId === copy.id)
+          .map(({ title, file, x, revisions }) => [
+            title,
+            file?.name,
+            x,
+            revisions[0]?.attachmentId,
+          ]),
+        [
+          ["logo.png", "logo.png", 40, "logo"],
+          ["Next", undefined, next.x, "next"],
+        ],
+      );
+
+      yield* designs.update(projectId, { changes: [{ id: home.id, pageId: references!.id }] });
+      const moved = (yield* designs.get(home.id)).design;
+      assert.strictEqual(moved.pageId, references!.id);
+      assert.isAbove(moved.x + moved.y, 0);
+
+      yield* designs.update(projectId, { pages: [{ id: references!.id, deleted: true }] });
+      const left = yield* canvas;
+      assert.deepStrictEqual(
+        left.pages.map(({ name }) => name),
+        ["Page 1", "Copy"],
+      );
+      assert.lengthOf(left.designs, 2);
+      yield* designs.update(projectId, {
+        pages: [{ id: references!.id, deleted: false, position: 0 }],
+      });
+      const restored = yield* canvas;
+      assert.deepStrictEqual(
+        restored.pages.map(({ name }) => name),
+        ["References", "Page 1", "Copy"],
+      );
+      assert.lengthOf(restored.designs, 5);
+
+      const last = yield* designs
+        .update(projectId, { pages: restored.pages.map(({ id }) => ({ id, deleted: true })) })
+        .pipe(Effect.flip);
+      assert.include(last.message, "at least one page");
+      assert.lengthOf((yield* canvas).pages, 3);
     }),
   );
 
@@ -146,25 +226,29 @@ it.layer(layer)("DesignCanvasService", (it) => {
         ["two", "one"],
       );
 
-      yield* designs.update(projectId, [{ id, revision: 1, starred: true }]);
+      yield* designs.update(projectId, { changes: [{ id, revision: 1, starred: true }] });
       const restored = (yield* designs.get(id)).design;
       assert.strictEqual(restored.revision, 1);
       assert.isTrue(restored.starred);
       const third = yield* designs.save({ projectId, id, title: "Home", ...page("three") });
       assert.strictEqual(third.revision, 3);
 
-      yield* designs.update(projectId, [{ id, deleted: true }]);
+      yield* designs.update(projectId, { changes: [{ id, deleted: true }] });
       assert.deepStrictEqual((yield* designs.list(projectId)).designs, []);
-      const { updatedAt } = yield* designs.update(projectId, [{ id, deleted: false }]);
+      const { updatedAt } = yield* designs.update(projectId, { changes: [{ id, deleted: false }] });
       assert.deepStrictEqual(
         (yield* designs.list(projectId)).designs.map((design) => design.updatedAt),
         [updatedAt],
       );
 
       const elsewhere = ProjectId.make("elsewhere");
-      const error = yield* designs.update(elsewhere, [{ id, title: "Taken" }]).pipe(Effect.flip);
+      const error = yield* designs
+        .update(elsewhere, { changes: [{ id, title: "Taken" }] })
+        .pipe(Effect.flip);
       assert.include(error.message, "design_list");
-      const unsaved = yield* designs.update(projectId, [{ id, revision: 9 }]).pipe(Effect.flip);
+      const unsaved = yield* designs
+        .update(projectId, { changes: [{ id, revision: 9 }] })
+        .pipe(Effect.flip);
       assert.include(unsaved.message, "no revision 9");
     }),
   );

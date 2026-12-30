@@ -4087,12 +4087,18 @@ const layerWsRpc = (
               Effect.andThen(scheduledTasks.setEnabled(input)),
             ),
           [WS_METHODS.designsSubscribe]: ({ projectId }) => designs.subscribe(projectId),
-          [WS_METHODS.designsUpdate]: ({ projectId, changes }) =>
-            designs.update(projectId, changes),
+          [WS_METHODS.designsUpdate]: ({ projectId, changes, pages }) =>
+            designs.update(projectId, { changes, pages }),
           [WS_METHODS.designsCreate]: (input) =>
             designPages.create(input).pipe(Effect.map((design) => ({ design }))),
           [WS_METHODS.designsCapture]: (input) =>
-            designPages.capture(input).pipe(Effect.map((design) => ({ design }))),
+            designPages
+              .capture({ ...input, page: input.pageId })
+              .pipe(Effect.map((design) => ({ design }))),
+          [WS_METHODS.designsAddFile]: (input) =>
+            designPages.addFile(input).pipe(Effect.map((design) => ({ design }))),
+          [WS_METHODS.designsAddPage]: (input) =>
+            designs.addPage(input).pipe(Effect.map((page) => ({ page }))),
           [WS_METHODS.designsAssign]: (input) => designs.assign(input),
           [WS_METHODS.homeWidgetsSubscribe]: (_input) => homeWidgets.subscribeList(),
           [WS_METHODS.homeWidgetsApplyEdits]: (input) =>

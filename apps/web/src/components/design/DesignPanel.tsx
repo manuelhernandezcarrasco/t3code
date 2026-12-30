@@ -9,7 +9,6 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { PreviewAnnotationPayload } from "@t3tools/contracts/ipc";
 import type { DesignElement } from "@t3tools/shared/design";
 import { useNavigate } from "@tanstack/react-router";
-import { useState } from "react";
 
 import {
   type ComposerImageAttachment,
@@ -21,10 +20,13 @@ import { randomUUID } from "~/lib/utils";
 import { requestWorkspaceFocus } from "~/lib/workspaceFocus";
 import { useRightPanelStore } from "~/rightPanelStore";
 
+import { CanvasPageMenu } from "./CanvasPageList";
 import { DesignCanvasView } from "./DesignCanvasView";
 import { DesignEmptyState } from "./DesignEmptyState";
 import { designViewportStore } from "./designViewportStore";
+import { useCanvasPages } from "./useCanvasPages";
 import { useDesignCanvas } from "./useDesignCanvas";
+import { useDesignFiles } from "./useDesignFiles";
 
 /** The project's canvas beside a thread, where requests go to that thread's agent. */
 export function DesignPanel(props: {
@@ -40,11 +42,11 @@ export function DesignPanel(props: {
   const navigate = useNavigate();
   const { threadRef, projectId } = props;
   const { environmentId } = threadRef;
-  const { designs, loading, error, canEdit, change, pageUrl } = useDesignCanvas(
-    environmentId,
-    projectId,
-  );
-  const [viewport] = useState(() => designViewportStore(environmentId, projectId));
+  const { pages, designs, loading, error, canEdit, change, pageUrl, fileDownloadUrl } =
+    useDesignCanvas(environmentId, projectId);
+  const pageActions = useCanvasPages({ environmentId, projectId, pages, designs, change });
+  const files = useDesignFiles(environmentId, projectId);
+  const page = pageActions.shown;
 
   /** Hands a prompt to the composer, where the user picks a model, adds images and sends it. */
   const write = (prompt: string) => {
@@ -54,9 +56,11 @@ export function DesignPanel(props: {
     useRightPanelStore.getState().setMaximized(threadRef, false);
     requestWorkspaceFocus({ area: "composer" }, view.document);
   };
-  const ask = (about: ReadonlyArray<Design>, element: DesignElement | null, comment: string) =>
+  const ask = (about: ReadonlyArray<Design>, element: DesignElement | null, comment: string) => {
+    if (page === null) return;
     props.onSendAnnotation(
       designAnnotation({
+        page,
         id: randomUUID(),
         createdAt: new Date().toISOString(),
         designs: about,
@@ -65,10 +69,11 @@ export function DesignPanel(props: {
       }),
       null,
     );
+  };
   const openWorkspace = () =>
     void navigate({ to: "/design", search: { env: environmentId, project: projectId } });
 
-  if (designs.length === 0) {
+  if (page === null || (designs.length === 0 && pages.length === 1)) {
     return (
       <DesignEmptyState
         loading={loading}
@@ -80,20 +85,30 @@ export function DesignPanel(props: {
     );
   }
   return (
-    <DesignCanvasView
-      environmentId={environmentId}
-      viewport={viewport}
-      designs={designs}
-      canEdit={canEdit}
-      pageUrl={pageUrl}
-      onChange={(changes) => void change(changes)}
-      onComment={ask}
-      onVariations={(design, options) =>
-        ask([design], null, designVariationsRequest(design, options))
-      }
-      onBuild={(chosen, note) => ask(chosen, null, designBuildRequest(chosen, note))}
-      onNew={() => write("Draw a new design on the design canvas: ")}
-      onOpenWorkspace={openWorkspace}
-    />
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      <DesignCanvasView
+        environmentId={environmentId}
+        viewport={designViewportStore(environmentId, page.id)}
+        page={page}
+        pages={pages}
+        pageActions={pageActions}
+        designs={designs.filter(({ pageId }) => pageId === page.id)}
+        files={files}
+        fileDownloadUrl={fileDownloadUrl}
+        canEdit={canEdit}
+        pageUrl={pageUrl}
+        onChange={(changes) => void change({ changes })}
+        onComment={ask}
+        onVariations={(design, options) =>
+          ask([design], null, designVariationsRequest(design, options))
+        }
+        onBuild={(chosen, note) => ask(chosen, null, designBuildRequest(chosen, note))}
+        onNew={() => write(`Draw a new design on the design canvas page "${page.name}": `)}
+        onOpenWorkspace={openWorkspace}
+      />
+      <div className="absolute top-3 left-3">
+        <CanvasPageMenu pages={pages} designs={designs} canEdit={canEdit} actions={pageActions} />
+      </div>
+    </div>
   );
 }

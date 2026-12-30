@@ -53,6 +53,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as DeviceService from "../device/DeviceService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as DesignCanvas from "../designCanvas.ts";
+import * as DesignPages from "../designPages.ts";
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
 import * as MilestoneEvents from "../milestones/MilestoneEvents.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
@@ -1002,7 +1003,7 @@ const registerPreviewSnapshot = Effect.fn("McpHttpServer.registerPreviewSnapshot
 interface ImageToolResult {
   /** Absent when a tool could answer without its picture. */
   readonly screenshot?: {
-    readonly mimeType: "image/png";
+    readonly mimeType: string;
     readonly data: string;
     readonly width: number;
     readonly height: number;
@@ -1212,6 +1213,7 @@ const registerHtmlPreview = Effect.fn("McpHttpServer.registerHtmlPreview")(funct
 const registerDesignRead = Effect.fn("McpHttpServer.registerDesignRead")(function* () {
   const htmlRender = yield* HtmlRender.HtmlRender;
   const designs = yield* DesignCanvas.DesignCanvasService;
+  const pages = yield* DesignPages.DesignPages;
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const built = yield* decodeAsAdvertised(DesignReadToolkit);
   yield* registerImageTool(
@@ -1224,6 +1226,7 @@ const registerDesignRead = Effect.fn("McpHttpServer.registerDesignRead")(functio
       effect.pipe(
         Effect.provideService(HtmlRender.HtmlRender, htmlRender),
         Effect.provideService(DesignCanvas.DesignCanvasService, designs),
+        Effect.provideService(DesignPages.DesignPages, pages),
         Effect.provideService(ThreadManagementService.ThreadManagementService, threads),
       ),
     "read",

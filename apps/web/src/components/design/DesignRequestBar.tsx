@@ -82,6 +82,8 @@ function DeviceMenu(props: { readonly design: Design; readonly onWidth: (width: 
 export function DesignRequestBar(props: {
   readonly designs: ReadonlyArray<Design>;
   readonly element: DesignElement | null;
+  /** What the bar asks about when nothing is selected. */
+  readonly pageName: string;
   /** Resolves false when the message did not go out, which gives its text back. */
   readonly onSend: (comment: string) => void | Promise<boolean>;
   readonly onVariations: (count: number, delegate: boolean, direction: string) => void;
@@ -91,7 +93,7 @@ export function DesignRequestBar(props: {
   readonly onMore: (event: MouseEvent) => void;
   readonly onClose: () => void;
   readonly inputRef: RefObject<HTMLTextAreaElement | null>;
-  /** Picks the agent. With it the bar also asks about the whole canvas, when nothing is selected. */
+  /** Picks the agent. With it the bar also asks about the whole page, when nothing is selected. */
   readonly askControls: ReactNode;
 }) {
   const gt = useGT();
@@ -100,6 +102,8 @@ export function DesignRequestBar(props: {
   const [delegate, setDelegate] = useState(false);
   const [first] = designs;
   const only = designs.length === 1 && first !== undefined ? first : null;
+  const drawn = designs.filter(({ file }) => file === null);
+  const page = only?.file === null ? only : null;
   const starred = designs.every((design) => design.starred);
   const send = () => {
     const comment = text.trim();
@@ -131,10 +135,29 @@ export function DesignRequestBar(props: {
         )}
         <span
           className="min-w-0 flex-1 truncate font-medium"
-          dir={only === null ? undefined : textDirection(only.title)}
+          dir={
+            first === undefined
+              ? textDirection(props.pageName)
+              : only === null
+                ? undefined
+                : textDirection(only.title)
+          }
         >
           {first === undefined ? (
-            <T>Whole canvas</T>
+            props.pageName
+          ) : only === null && drawn.length < designs.length ? (
+            <T>
+              <Plural
+                n={designs.length}
+                one={
+                  <>
+                    <Var>{designs.length}</Var> item
+                  </>
+                }
+              >
+                <Var>{designs.length}</Var> items
+              </Plural>
+            </T>
           ) : only === null ? (
             <T>
               <Plural
@@ -149,7 +172,7 @@ export function DesignRequestBar(props: {
               </Plural>
             </T>
           ) : (
-            only.title
+            only?.title
           )}
         </span>
         {first === undefined ? null : (
@@ -191,10 +214,12 @@ export function DesignRequestBar(props: {
         aria-label={gt`Message about the selection`}
         placeholder={
           first === undefined
-            ? gt`Ask about the whole canvas, or select a screen or a part of one first`
-            : element === null
-              ? gt`What should change? Make it warmer, tighter, bolder…`
-              : gt`What should change about this element?`
+            ? gt`Ask about the whole page, or select a screen or a part of one first`
+            : drawn.length === 0
+              ? gt`What should an agent make from this? A landing page in this style…`
+              : element === null
+                ? gt`What should change? Make it warmer, tighter, bolder…`
+                : gt`What should change about this element?`
         }
         onChange={(event) => setText(event.currentTarget.value)}
         onKeyDown={(event) => {
@@ -205,8 +230,8 @@ export function DesignRequestBar(props: {
         }}
       />
       <div className="flex min-w-0 items-center gap-1">
-        {only === null ? null : <DeviceMenu design={only} onWidth={props.onWidth} />}
-        {only === null || element !== null ? null : (
+        {page === null ? null : <DeviceMenu design={page} onWidth={props.onWidth} />}
+        {page === null || element !== null ? null : (
           <Menu>
             <MenuTrigger render={<Button size="sm" variant="ghost" />}>
               <ShapesIcon />
@@ -234,7 +259,7 @@ export function DesignRequestBar(props: {
             </MenuPopup>
           </Menu>
         )}
-        {element !== null || first === undefined ? null : (
+        {element !== null || drawn.length === 0 ? null : (
           <Button
             size="sm"
             variant="ghost"

@@ -93,6 +93,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.designsUpdate]: AuthOrchestrationOperateScope,
   [WS_METHODS.designsCreate]: AuthOrchestrationOperateScope,
   [WS_METHODS.designsCapture]: AuthPreviewOperateScope,
+  [WS_METHODS.designsAddFile]: AuthOrchestrationOperateScope,
+  [WS_METHODS.designsAddPage]: AuthOrchestrationOperateScope,
   [WS_METHODS.designsAssign]: AuthOrchestrationOperateScope,
   [WS_METHODS.homeWidgetsDelete]: AuthOrchestrationOperateScope,
   [WS_METHODS.homeWidgetsApplyEdits]: AuthOrchestrationOperateScope,

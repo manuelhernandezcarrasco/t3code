@@ -42,9 +42,16 @@ export function DesignPanel(props: {
   const navigate = useNavigate();
   const { threadRef, projectId } = props;
   const { environmentId } = threadRef;
-  const { pages, designs, loading, error, canEdit, change, pageUrl, fileDownloadUrl } =
-    useDesignCanvas(environmentId, projectId);
-  const pageActions = useCanvasPages({ environmentId, projectId, pages, designs, change });
+  const source = useDesignCanvas(environmentId, projectId);
+  const { pages, designs, loading, error, canEdit, change, takeBack } = source;
+  const pageActions = useCanvasPages({
+    environmentId,
+    projectId,
+    pages,
+    designs,
+    change,
+    takeBack,
+  });
   const files = useDesignFiles(environmentId, projectId);
   const page = pageActions.shown;
 
@@ -87,17 +94,11 @@ export function DesignPanel(props: {
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       <DesignCanvasView
-        environmentId={environmentId}
+        source={source}
         viewport={designViewportStore(environmentId, page.id)}
         page={page}
-        pages={pages}
         pageActions={pageActions}
-        designs={designs.filter(({ pageId }) => pageId === page.id)}
         files={files}
-        fileDownloadUrl={fileDownloadUrl}
-        canEdit={canEdit}
-        pageUrl={pageUrl}
-        onChange={(changes) => void change({ changes })}
         onComment={ask}
         onVariations={(design, options) =>
           ask([design], null, designVariationsRequest(design, options))

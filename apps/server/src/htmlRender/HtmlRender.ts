@@ -158,12 +158,36 @@ const CSS_VIEWPORT_HEIGHT_UNIT = new RegExp(
   "gi",
 );
 
-const findInCss = (css: string) => {
+/** The first length in a CSS value or sheet that follows the height of the frame. */
+export const findInCss = (css: string) => {
   for (const [, found] of css.matchAll(CSS_VIEWPORT_HEIGHT_UNIT)) {
     if (found !== undefined) return found;
   }
   return undefined;
 };
+
+const VIEWPORT_PIXELS = 9;
+const cssInPixels = (css: string) =>
+  css.replace(CSS_VIEWPORT_HEIGHT_UNIT, (found, length: string | undefined) =>
+    length === undefined ? found : `${Math.round(parseFloat(length) * VIEWPORT_PIXELS)}px`,
+  );
+
+/** A page made for a window, such as an exported one, with heights that suit a frame. */
+const viewportHeightsInPixels = (html: string) =>
+  html.replace(
+    HTML_CSS_SOURCE,
+    (source, _scriptTag, script?: string, sheet?: string, tag?: string) =>
+      script === undefined && sheet !== undefined
+        ? source.replace(sheet, () => cssInPixels(sheet))
+        : tag === undefined
+          ? source
+          : source.replace(TAG_STYLE, (attribute, ...values: ReadonlyArray<unknown>) => {
+              const css = values.slice(0, 3).find((value) => typeof value === "string" && value);
+              return typeof css === "string"
+                ? attribute.replace(css, () => cssInPixels(css))
+                : attribute;
+            }),
+  );
 
 // A style attribute is CSS once its character references are decoded.
 const findInStyleAttributes = (tag: string) => {
@@ -283,6 +307,8 @@ export class HtmlRender extends Context.Service<
         readonly width: number;
         /** `ready` for a page the server wrote or saved, which names no files to read. */
         readonly localImages: boolean | "ready";
+        /** False for a change by hand, which has to show at once. The canvas measures live pages. */
+        readonly measure?: false;
         /** Fills in what the checked page names that is on the canvas. */
         readonly fill?: (html: string) => Effect.Effect<string, E, R>;
       },
@@ -297,6 +323,11 @@ export class HtmlRender extends Context.Service<
       | HtmlRenderStoreError,
       R
     >;
+    /**
+     * An HTML file the user added, ready for `publishDesign`. Fails for a page whose scripts size it
+     * by the window, which would make its frame grow forever.
+     */
+    readonly importDesign: (html: string) => Effect.Effect<string, HtmlRenderViewportHeightError>;
     /** A saved design as its author wrote it. */
     readonly readDesign: (
       attachmentId: string,
@@ -316,6 +347,12 @@ export class HtmlRender extends Context.Service<
       },
       HtmlRenderDesignMissingError
     >;
+    /** A picture of a saved design, for use outside the canvas. */
+    readonly designImage: (input: {
+      readonly attachmentId: string;
+      readonly width: number;
+      readonly scale: 1 | 2;
+    }) => Effect.Effect<HtmlPreview, HtmlRenderDesignMissingError | HtmlRenderBrowserFailure>;
     readonly preview: (
       input: HtmlRenderSource & {
         readonly threadId?: ThreadId | undefined;
@@ -615,6 +652,9 @@ const MIN_PREVIEW_WIDTH = 240;
 const MAX_PREVIEW_WIDTH = 1_600;
 const MAX_CONCURRENT_BROWSERS = 2;
 const MEASURE_TIMEOUT = "6 seconds";
+/** Chrome cuts off a picture past this side, and the pixels keep one below about 160 MB of memory. */
+const MAX_IMAGE_SIDE = 16_384;
+const MAX_IMAGE_PIXELS = 40_000_000;
 
 // Measure the desktop width last so a slow text read cannot delay another page load.
 const MEASURE_WIDTHS = [
@@ -829,7 +869,7 @@ const make = Effect.gen(function* () {
     return yield* Effect.uninterruptibleMask((restore) =>
       fileSystem.writeFileString(filePath, html).pipe(
         Effect.mapError((cause) => new HtmlRenderStoreError({ cause })),
-        Effect.andThen(restore(measure(html, widths))),
+        Effect.andThen(input.measure === false ? Effect.undefined : restore(measure(html, widths))),
         Effect.tap((measured) => saveText(filePath, measured?.text)),
         Effect.andThen((measured) => save({ attachmentId, heights: measured?.heights })),
         Effect.onError(() => removeAttachmentFiles(fileSystem, filePath).pipe(Effect.ignore)),
@@ -840,6 +880,7 @@ const make = Effect.gen(function* () {
   const captureDesign = Effect.fn("HtmlRender.captureDesign")(function* (
     html: string,
     width: number,
+    size?: { readonly scale: number; readonly maxHeight: number },
   ) {
     const executable = yield* previewBrowser.executable;
     const screenshot = yield* launching(executable, (noSandbox) =>
@@ -850,6 +891,7 @@ const make = Effect.gen(function* () {
         width,
         urlFragment: "",
         appearance: "light",
+        ...size,
       }).pipe(Effect.provideContext(services)),
     );
     return { ...screenshot, width } satisfies HtmlPreview;
@@ -873,6 +915,23 @@ const make = Effect.gen(function* () {
   });
   const readDesign: HtmlRender["Service"]["readDesign"] = (attachmentId) =>
     readSaved(attachmentId).pipe(Effect.map(stripDesignBootstrap));
+  const importDesign: HtmlRender["Service"]["importDesign"] = (html) => {
+    const page = viewportHeightsInPixels(
+      HTML_DOCUMENT_START.test(html)
+        ? html
+        : `<!doctype html>\n<html><head><meta charset="utf-8"></head><body>${html}</body></html>`,
+    );
+    return rejectViewportHeight(page).pipe(Effect.as(page));
+  };
+  const designImage: HtmlRender["Service"]["designImage"] = Effect.fn("HtmlRender.designImage")(
+    function* ({ attachmentId, width, scale }) {
+      const html = yield* readSaved(attachmentId);
+      const maxHeight = Math.floor(
+        Math.min(MAX_IMAGE_SIDE / scale, MAX_IMAGE_PIXELS / (width * scale * scale)),
+      );
+      return yield* captureDesign(html, width, { scale, maxHeight });
+    },
+  );
   const openDesign: HtmlRender["Service"]["openDesign"] = Effect.fn("HtmlRender.openDesign")(
     function* ({ attachmentId, width, asFile }) {
       const saved = yield* readSaved(attachmentId);
@@ -999,7 +1058,16 @@ const make = Effect.gen(function* () {
     } satisfies HtmlPreview;
   });
 
-  return HtmlRender.of({ prepare, publish, publishDesign, readDesign, openDesign, preview });
+  return HtmlRender.of({
+    prepare,
+    publish,
+    publishDesign,
+    importDesign,
+    readDesign,
+    openDesign,
+    designImage,
+    preview,
+  });
 });
 
 export const layer = Layer.effect(HtmlRender, make);

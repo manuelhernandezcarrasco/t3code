@@ -1,6 +1,7 @@
+import { type DesignTokenFormat, designTokensText } from "@t3tools/client-runtime/design-canvas";
 import type { DesignTokens } from "@t3tools/contracts/design";
 import { T, useGT } from "gt-react";
-import { ComponentIcon, PaletteIcon } from "lucide-react";
+import { BracesIcon, ComponentIcon, PaletteIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
@@ -14,6 +15,7 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from "../ui/empty";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { toastManager } from "../ui/toast";
 
 /** Two letters that show most of a typeface, in any language. */
@@ -40,6 +42,9 @@ export function DesignSystemPanel(props: {
     onCopy: (value) => toastManager.add({ type: "success", title: gt`Copied ${{ value }}` }),
   });
   const copy = (value: string) => copyToClipboard(value, value);
+  const { copyToClipboard: copyCode } = useCopyToClipboard<null>({
+    onCopy: () => toastManager.add({ type: "success", title: gt`Copied the style as code` }),
+  });
   const { system } = props;
   if (system === null) {
     return (
@@ -66,6 +71,11 @@ export function DesignSystemPanel(props: {
       </Empty>
     );
   }
+  const formats: ReadonlyArray<readonly [DesignTokenFormat, string]> = [
+    ["css", gt`CSS variables`],
+    ["tailwind", gt`Tailwind theme`],
+    ["json", "JSON"],
+  ];
   const swatches = [...new Map(system.colors.map((color) => [color.value, color])).values()];
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-3">
@@ -156,6 +166,19 @@ export function DesignSystemPanel(props: {
           </ul>
         </Section>
       )}
+      <Menu>
+        <MenuTrigger render={<Button variant="outline" size="sm" />}>
+          <BracesIcon />
+          <T>Copy as code</T>
+        </MenuTrigger>
+        <MenuPopup>
+          {formats.map(([format, label]) => (
+            <MenuItem key={format} onClick={() => copyCode(designTokensText(system, format), null)}>
+              {label}
+            </MenuItem>
+          ))}
+        </MenuPopup>
+      </Menu>
       {props.canEdit ? (
         <Button variant="outline" size="sm" onClick={props.onDrawSheet}>
           <ComponentIcon />

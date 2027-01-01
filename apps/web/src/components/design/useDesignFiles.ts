@@ -6,13 +6,18 @@ import {
   runAttachmentUploadCycle,
 } from "@t3tools/client-runtime/state/attachments";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import type { CanvasPageId, EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type {
+  CanvasPageId,
+  DesignId,
+  EnvironmentId,
+  ProjectId,
+} from "@t3tools/contracts/baseSchemas";
 import {
   DESIGN_FILE_MAX_BYTES,
   DESIGN_FILE_MAX_PIXELS,
   type DesignFile,
 } from "@t3tools/contracts/design";
-import { designFileSize } from "@t3tools/shared/design";
+import { DESIGN_DEVICES, designFileSize } from "@t3tools/shared/design";
 import * as Effect from "effect/Effect";
 import { useGT, useMessages } from "gt-react";
 import { useState } from "react";
@@ -59,6 +64,7 @@ const EXTENSIONS: Readonly<Record<string, string>> = {
   "image/webp": "webp",
   "image/avif": "avif",
   "image/svg+xml": "svg",
+  "text/html": "html",
   "video/mp4": "mp4",
   "video/webm": "webm",
   "video/quicktime": "mov",
@@ -70,6 +76,12 @@ function uploadName({ name, type }: File) {
     extension === undefined || /\.[a-z0-9]{1,10}$/i.test(name) ? name : `${name}.${extension}`;
   return full.trim().slice(-255).trim() || "file";
 }
+
+/** The server makes a design out of an HTML file, a desktop wide until its page is measured. */
+const landingSize = (file: DesignFile) =>
+  /\.html?$/i.test(file.name)
+    ? { width: DESIGN_DEVICES.desktop, height: 900 }
+    : designFileSize(file);
 
 /** The size this browser shows it at, or null when it cannot show it. */
 async function pictureSize(file: File, url: string) {
@@ -175,7 +187,7 @@ export function useDesignFiles(environmentId: EnvironmentId, projectId: ProjectI
     pageId: CanvasPageId,
     files: ReadonlyArray<File>,
     place: DesignFilesPlace,
-  ): Promise<ReadonlyArray<string>> => {
+  ): Promise<ReadonlyArray<DesignId>> => {
     const usable = files.filter((file) => {
       if (file.size > DESIGN_FILE_MAX_BYTES) {
         toastManager.add({
@@ -205,7 +217,7 @@ export function useDesignFiles(environmentId: EnvironmentId, projectId: ProjectI
         return { source, file, preview: isImage ? url : null };
       }),
     );
-    const boxes = arrangeDesignFiles(measured.map(({ file }) => designFileSize(file)));
+    const boxes = arrangeDesignFiles(measured.map(({ file }) => landingSize(file)));
     const corner = place({
       width: Math.max(0, ...boxes.map((box) => box.x + box.width)),
       height: Math.max(0, ...boxes.map((box) => box.y + box.height)),
@@ -224,7 +236,7 @@ export function useDesignFiles(environmentId: EnvironmentId, projectId: ProjectI
       return { source, file, upload };
     });
     setUploads((current) => [...current, ...jobs.map(({ upload }) => upload)]);
-    const added: Array<string | null> = jobs.map(() => null);
+    const added: Array<DesignId | null> = jobs.map(() => null);
     const waiting = [...jobs.entries()];
     const work = async () => {
       for (let next = waiting.shift(); next !== undefined; next = waiting.shift()) {

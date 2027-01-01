@@ -11,6 +11,8 @@ interface DesignPlace {
   readonly from: CanvasPageId | null;
   /** Designs to open the page of, select and zoom to once the canvas has them. */
   readonly reveal: ReadonlyArray<string> | null;
+  /** Only moves the canvas when they are out of sight, as after pasting them. */
+  readonly gently: boolean;
 }
 
 export type DesignPlaceStore = StoreApi<DesignPlace>;
@@ -38,6 +40,7 @@ export function designPlaceStore(
     pageId: readLastPage(key),
     from: null,
     reveal: null,
+    gently: false,
   }));
   store.subscribe(({ pageId }, before) => {
     if (pageId === before.pageId) return;

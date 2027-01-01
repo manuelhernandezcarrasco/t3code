@@ -43,6 +43,26 @@ export function createDesignEnvironmentAtoms<R, E>(
       tag: WS_METHODS.designsAddFile,
       scheduler,
     }),
+    addNote: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:designs:add-note",
+      tag: WS_METHODS.designsAddNote,
+      scheduler,
+    }),
+    copy: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:designs:copy",
+      tag: WS_METHODS.designsCopy,
+      scheduler,
+    }),
+    edit: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:designs:edit",
+      tag: WS_METHODS.designsEdit,
+      scheduler,
+    }),
+    image: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:designs:image",
+      tag: WS_METHODS.designsImage,
+      scheduler,
+    }),
     addPage: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:designs:add-page",
       tag: WS_METHODS.designsAddPage,
@@ -87,6 +107,48 @@ export function applyCanvasEdits(
       if (edits.length === 0) return [design];
       const { deleted, ...fields } = Object.assign({}, ...edits) as DesignChange;
       return deleted === true ? [] : [{ ...design, ...fields }];
+    }),
+  };
+}
+
+const valuesOf = <T extends object>(from: T, keys: ReadonlyArray<string>) =>
+  Object.fromEntries(
+    keys.filter((key) => key in from).map((key) => [key, from[key as keyof T]]),
+  ) as Partial<T>;
+
+/** The edits that bring back what the canvas shows now, for just what the given ones touch. */
+export function invertCanvasEdits(
+  canvas: DesignCanvas,
+  { changes = [], pages = [] }: CanvasEdits,
+): CanvasEdits {
+  return {
+    changes: changes.flatMap(({ id, deleted, ...fields }): DesignChange[] => {
+      const design = canvas.designs.find((one) => one.id === id);
+      // Not on the canvas: this brings it back, so undoing it takes it away again.
+      if (design === undefined) return deleted === false ? [{ id, deleted: true }] : [];
+      if (deleted === true) return [{ id, deleted: false }];
+      const { note, ...before } = design;
+      const keys = Object.keys(fields);
+      return [
+        {
+          id,
+          ...valuesOf(before, fields.pageId === undefined ? keys : [...keys, "x", "y"]),
+          ...(keys.includes("note") && note !== null ? { note } : {}),
+        },
+      ];
+    }),
+    pages: pages.flatMap(({ id, name, position, deleted }): CanvasPageChange[] => {
+      const at = canvas.pages.findIndex((page) => page.id === id);
+      const page = canvas.pages[at];
+      if (page === undefined) return deleted === false ? [{ id, deleted: true }] : [];
+      if (deleted === true) return [{ id, deleted: false, position: at }];
+      return [
+        {
+          id,
+          ...(name === undefined ? {} : { name: page.name }),
+          ...(position === undefined ? {} : { position: at }),
+        },
+      ];
     }),
   };
 }

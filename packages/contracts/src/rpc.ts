@@ -502,13 +502,19 @@ import {
   CanvasPageAddInput,
   CanvasPageAddResult,
   DesignAddFileInput,
+  DesignAddNoteInput,
   DesignAddResult,
   DesignAssignInput,
   DesignCanvas,
   DesignCanvasInput,
   DesignCaptureInput,
+  DesignCopyInput,
+  DesignCopyResult,
   DesignCreateInput,
+  DesignEditInput,
   DesignError,
+  DesignImageInput,
+  DesignImageResult,
   DesignUpdateInput,
   DesignUpdateResult,
 } from "./design.ts";
@@ -743,6 +749,10 @@ export const WS_METHODS = {
   designsCreate: "designs.create",
   designsCapture: "designs.capture",
   designsAddFile: "designs.addFile",
+  designsAddNote: "designs.addNote",
+  designsCopy: "designs.copy",
+  designsEdit: "designs.edit",
+  designsImage: "designs.image",
   designsAddPage: "designs.addPage",
   designsAssign: "designs.assign",
   homeWidgetsSubscribe: "homeWidgets.subscribe",
@@ -2779,6 +2789,30 @@ const WsDesignsAddFileRpc = Rpc.make(WS_METHODS.designsAddFile, {
   error: Schema.Union([DesignError, EnvironmentAuthorizationError]),
 });
 
+const WsDesignsAddNoteRpc = Rpc.make(WS_METHODS.designsAddNote, {
+  payload: DesignAddNoteInput,
+  success: DesignAddResult,
+  error: Schema.Union([DesignError, EnvironmentAuthorizationError]),
+});
+
+const WsDesignsCopyRpc = Rpc.make(WS_METHODS.designsCopy, {
+  payload: DesignCopyInput,
+  success: DesignCopyResult,
+  error: Schema.Union([DesignError, EnvironmentAuthorizationError]),
+});
+
+const WsDesignsEditRpc = Rpc.make(WS_METHODS.designsEdit, {
+  payload: DesignEditInput,
+  success: DesignAddResult,
+  error: Schema.Union([DesignError, EnvironmentAuthorizationError]),
+});
+
+const WsDesignsImageRpc = Rpc.make(WS_METHODS.designsImage, {
+  payload: DesignImageInput,
+  success: DesignImageResult,
+  error: Schema.Union([DesignError, EnvironmentAuthorizationError]),
+});
+
 const WsDesignsAddPageRpc = Rpc.make(WS_METHODS.designsAddPage, {
   payload: CanvasPageAddInput,
   success: CanvasPageAddResult,
@@ -2984,6 +3018,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsDesignsCreateRpc,
   WsDesignsCaptureRpc,
   WsDesignsAddFileRpc,
+  WsDesignsAddNoteRpc,
+  WsDesignsCopyRpc,
+  WsDesignsEditRpc,
+  WsDesignsImageRpc,
   WsDesignsAddPageRpc,
   WsDesignsAssignRpc,
   WsHomeWidgetsSubscribeRpc,

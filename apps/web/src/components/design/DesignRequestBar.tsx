@@ -1,5 +1,5 @@
 import type { Design } from "@t3tools/contracts/design";
-import { designDeviceOf } from "@t3tools/client-runtime/design-canvas";
+import { designDeviceOf, designName, isDrawnDesign } from "@t3tools/client-runtime/design-canvas";
 import { DESIGN_DEVICES, type DesignDevice, type DesignElement } from "@t3tools/shared/design";
 import { Plural, T, useGT, Var } from "gt-react";
 import {
@@ -102,8 +102,8 @@ export function DesignRequestBar(props: {
   const [delegate, setDelegate] = useState(false);
   const [first] = designs;
   const only = designs.length === 1 && first !== undefined ? first : null;
-  const drawn = designs.filter(({ file }) => file === null);
-  const page = only?.file === null ? only : null;
+  const drawn = designs.filter(isDrawnDesign);
+  const page = only !== null && isDrawnDesign(only) ? only : null;
   const starred = designs.every((design) => design.starred);
   const send = () => {
     const comment = text.trim();
@@ -140,7 +140,7 @@ export function DesignRequestBar(props: {
               ? textDirection(props.pageName)
               : only === null
                 ? undefined
-                : textDirection(only.title)
+                : textDirection(designName(only))
           }
         >
           {first === undefined ? (
@@ -172,7 +172,7 @@ export function DesignRequestBar(props: {
               </Plural>
             </T>
           ) : (
-            only?.title
+            designName(only)
           )}
         </span>
         {first === undefined ? null : (

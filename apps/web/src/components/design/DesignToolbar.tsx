@@ -10,36 +10,25 @@ import {
   PanelsTopLeftIcon,
   PlayIcon,
   PlusIcon,
+  RedoIcon,
   SquarePlusIcon,
+  StickyNoteIcon,
+  UndoIcon,
+  CircleHelpIcon,
   type LucideIcon,
 } from "lucide-react";
-import type { ReactElement } from "react";
 import { useStore } from "zustand";
 
 import { Button } from "../ui/button";
 import { Separator } from "../ui/separator";
-import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
+import { DesignHint } from "./DesignHint";
 import type { DesignViewportStore } from "./designViewportStore";
 
 export type DesignTool = "select" | "hand" | "comment" | "interact";
 
 const isDesignTool = (value: unknown): value is DesignTool =>
   value === "select" || value === "hand" || value === "comment" || value === "interact";
-
-function Hint(props: {
-  readonly label: string;
-  readonly shortcut?: string;
-  readonly trigger: ReactElement;
-}) {
-  return (
-    <SharedTooltipTrigger
-      render={props.trigger}
-      side="top"
-      label={props.shortcut === undefined ? props.label : `${props.label} (${props.shortcut})`}
-    />
-  );
-}
 
 export function DesignToolbar(props: {
   readonly viewport: DesignViewportStore;
@@ -52,6 +41,11 @@ export function DesignToolbar(props: {
   readonly onTidy: () => void;
   readonly onNew: () => void;
   readonly onAddFiles: () => void;
+  readonly onNote: () => void;
+  /** Null when there is nothing to undo or redo. */
+  readonly onUndo: (() => void) | null;
+  readonly onRedo: (() => void) | null;
+  readonly onHelp: () => void;
   readonly onOpenWorkspace?: (() => void) | undefined;
 }) {
   const gt = useGT();
@@ -88,7 +82,7 @@ export function DesignToolbar(props: {
         }}
       >
         {tools.map(({ tool, label, shortcut, icon: Icon }) => (
-          <Hint
+          <DesignHint
             key={tool}
             label={label}
             shortcut={shortcut}
@@ -103,7 +97,7 @@ export function DesignToolbar(props: {
       <Separator orientation="vertical" className="my-1" />
       {props.canEdit ? (
         <>
-          <Hint
+          <DesignHint
             label={gt`New design`}
             shortcut="N"
             trigger={
@@ -117,7 +111,7 @@ export function DesignToolbar(props: {
               </Button>
             }
           />
-          <Hint
+          <DesignHint
             label={gt`Add images and files`}
             shortcut="I"
             trigger={
@@ -131,7 +125,16 @@ export function DesignToolbar(props: {
               </Button>
             }
           />
-          <Hint
+          <DesignHint
+            label={gt`Note`}
+            shortcut="S"
+            trigger={
+              <Button aria-label={gt`Note`} size="icon-sm" variant="ghost" onClick={props.onNote}>
+                <StickyNoteIcon />
+              </Button>
+            }
+          />
+          <DesignHint
             label={gt`Tidy up`}
             trigger={
               <Button
@@ -145,9 +148,38 @@ export function DesignToolbar(props: {
             }
           />
           <Separator orientation="vertical" className="my-1" />
+          <DesignHint
+            label={gt`Undo`}
+            trigger={
+              <Button
+                aria-label={gt`Undo`}
+                size="icon-sm"
+                variant="ghost"
+                disabled={props.onUndo === null}
+                onClick={() => props.onUndo?.()}
+              >
+                <UndoIcon />
+              </Button>
+            }
+          />
+          <DesignHint
+            label={gt`Redo`}
+            trigger={
+              <Button
+                aria-label={gt`Redo`}
+                size="icon-sm"
+                variant="ghost"
+                disabled={props.onRedo === null}
+                onClick={() => props.onRedo?.()}
+              >
+                <RedoIcon />
+              </Button>
+            }
+          />
+          <Separator orientation="vertical" className="my-1" />
         </>
       ) : null}
-      <Hint
+      <DesignHint
         label={gt`Zoom out`}
         shortcut="-"
         trigger={
@@ -162,7 +194,7 @@ export function DesignToolbar(props: {
           </Button>
         }
       />
-      <Hint
+      <DesignHint
         label={gt`Actual size`}
         shortcut="0"
         trigger={
@@ -176,7 +208,7 @@ export function DesignToolbar(props: {
           </Button>
         }
       />
-      <Hint
+      <DesignHint
         label={gt`Zoom in`}
         shortcut="+"
         trigger={
@@ -191,7 +223,7 @@ export function DesignToolbar(props: {
           </Button>
         }
       />
-      <Hint
+      <DesignHint
         label={gt`Show everything`}
         shortcut="1"
         trigger={
@@ -205,8 +237,23 @@ export function DesignToolbar(props: {
           </Button>
         }
       />
+      <DesignHint
+        label={gt`Canvas shortcuts`}
+        shortcut="?"
+        trigger={
+          <Button
+            aria-label={gt`Canvas shortcuts`}
+            className="@max-2xl:hidden"
+            size="icon-sm"
+            variant="ghost"
+            onClick={props.onHelp}
+          >
+            <CircleHelpIcon />
+          </Button>
+        }
+      />
       {props.onOpenWorkspace === undefined ? null : (
-        <Hint
+        <DesignHint
           label={gt`Open in T3 Design`}
           trigger={
             <Button

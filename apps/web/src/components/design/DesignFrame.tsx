@@ -1,10 +1,10 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { Design } from "@t3tools/contracts/design";
-import { shownDesignRevision } from "@t3tools/client-runtime/design-canvas";
+import { designName, shownDesignRevision } from "@t3tools/client-runtime/design-canvas";
 import type { DesignElement } from "@t3tools/shared/design";
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { useGT } from "gt-react";
-import { StarIcon } from "lucide-react";
+import { LockIcon, StarIcon } from "lucide-react";
 
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
@@ -12,6 +12,7 @@ import { textDirection } from "~/textDirection";
 import { Input } from "../ui/input";
 import { DesignAgentIcon } from "./DesignAgents";
 import { DesignFileView } from "./DesignFileView";
+import { DesignNoteView } from "./DesignNoteView";
 import { DesignPage } from "./DesignPage";
 import type { DesignAgentView } from "./useDesignAgents";
 
@@ -47,12 +48,21 @@ export function DesignFrame(props: {
   readonly width: number;
   readonly height: number;
   readonly live: boolean;
+  /** Changes to load the page again. */
+  readonly reload: number;
   readonly selected: boolean;
+  /** It leaves for where the user pastes it. */
+  readonly cut: boolean;
   readonly interactive: boolean;
   readonly hovered: DesignElement | null;
   readonly picked: DesignElement | null;
   readonly resizable: boolean;
   readonly renaming: boolean;
+  /** The user types on the page or the note itself. */
+  readonly typing: boolean;
+  readonly onNoteText: (design: Design, text: string) => void;
+  readonly onShown: (id: string) => void;
+  readonly onOpenDesign: (id: string) => void;
   readonly onRename: (design: Design, title: string | null) => void;
   readonly onHeight: (attachmentId: string, height: number) => void;
   readonly onEscape: () => void;
@@ -60,7 +70,8 @@ export function DesignFrame(props: {
 }) {
   const gt = useGT();
   const { design, selected, width } = props;
-  const { file } = design;
+  const { file, note } = design;
+  const name = designName(design);
   const working = props.agents.filter((agent) => agent.working);
   const revision = shownDesignRevision(design);
   const details = [
@@ -71,8 +82,8 @@ export function DesignFrame(props: {
   return (
     <div
       data-design-id={design.id}
-      className="absolute"
-      style={{ left: props.x, top: props.y, width, height: props.height }}
+      className={cn("absolute", props.cut && "opacity-50")}
+      style={{ left: props.x, top: props.y, width, height: props.height, zIndex: design.z }}
     >
       <div
         data-design-label
@@ -80,6 +91,7 @@ export function DesignFrame(props: {
           "absolute bottom-full left-0 flex h-6 origin-bottom-left items-center gap-1.5 text-xs",
           selected ? "text-info-foreground" : "text-muted-foreground",
           !props.renaming && "group-data-far/canvas:hidden",
+          note !== null && "invisible",
         )}
         style={{
           width: `calc(${width}px / var(--design-scale))`,
@@ -92,6 +104,7 @@ export function DesignFrame(props: {
             className="size-3 shrink-0 fill-warning text-warning"
           />
         ) : null}
+        {design.locked ? <LockIcon aria-label={gt`Locked`} className="size-3 shrink-0" /> : null}
         {props.renaming ? (
           <span className="w-48 max-w-full">
             <Input
@@ -111,8 +124,8 @@ export function DesignFrame(props: {
             />
           </span>
         ) : (
-          <span className="min-w-0 truncate font-medium" dir={textDirection(design.title)}>
-            {design.title}
+          <span className="min-w-0 truncate font-medium" dir={textDirection(name)}>
+            {name}
           </span>
         )}
         {details === "" ? null : (
@@ -125,16 +138,35 @@ export function DesignFrame(props: {
         className={cn(
           "relative size-full overflow-hidden outline",
           file === null && "bg-white shadow-lg",
+          note !== null && "shadow-md",
           selected || working.length > 0
             ? "outline-info"
-            : file === null
+            : file === null && note === null
               ? "outline-border"
               : "outline-transparent",
           !selected && working.length > 0 && "outline-dashed",
         )}
         style={{ outlineWidth: outlineWidth(selected || working.length > 0 ? 2 : 1) }}
       >
-        {!props.live || revision === undefined ? null : file !== null ? (
+        {note !== null ? (
+          <DesignNoteView
+            note={note}
+            editing={props.typing}
+            onHeight={(height) => props.onHeight(design.id, height)}
+            onText={(text) => props.onNoteText(design, text)}
+            onLeave={props.onEscape}
+          />
+        ) : revision === undefined ? null : !props.live ? (
+          <span
+            aria-hidden
+            className="flex size-full items-center justify-center bg-muted text-center text-muted-foreground"
+            style={{ fontSize: Math.max(16, width / 16), padding: "1em" }}
+          >
+            <span className="line-clamp-3 font-medium leading-tight" dir={textDirection(name)}>
+              {name}
+            </span>
+          </span>
+        ) : file !== null ? (
           <span
             className={cn("block size-full", !props.interactive && "pointer-events-none")}
             onPointerDown={(event) => {
@@ -154,12 +186,16 @@ export function DesignFrame(props: {
           </span>
         ) : (
           <DesignPage
+            key={props.reload}
             environmentId={props.environmentId}
             attachmentId={revision.attachmentId}
             title={design.title}
-            interactive={props.interactive}
+            interactive={props.interactive || props.typing}
+            hold={props.typing}
             onHeight={props.onHeight}
             onEscape={props.onEscape}
+            onShown={() => props.onShown(design.id)}
+            onOpenDesign={props.onOpenDesign}
           />
         )}
       </div>
@@ -184,8 +220,12 @@ export function DesignFrame(props: {
           ))}
         </ul>
       )}
-      {props.hovered === null ? null : <ElementOutline element={props.hovered} picked={false} />}
-      {props.picked === null ? null : <ElementOutline element={props.picked} picked />}
+      {props.hovered === null || props.typing ? null : (
+        <ElementOutline element={props.hovered} picked={false} />
+      )}
+      {props.picked === null || props.typing ? null : (
+        <ElementOutline element={props.picked} picked />
+      )}
       {props.resizable ? (
         <div
           data-design-resize

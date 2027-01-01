@@ -7,6 +7,7 @@ import {
   readHtmlRenderContentSize,
   readHtmlRenderKeyDown,
 } from "@t3tools/shared/htmlRender";
+import { readDesignLink } from "@t3tools/shared/design";
 import { T } from "gt-react";
 import { useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 
@@ -34,14 +35,21 @@ interface DesignPageProps {
   readonly title: string;
   /** The page takes clicks and typing itself, instead of the canvas. */
   readonly interactive: boolean;
-  readonly onHeight: (attachmentId: string, height: number) => void;
+  /** Keeps the page that shows, which the user types in, until they are done. */
+  readonly hold?: boolean;
+  readonly onHeight?: (attachmentId: string, height: number) => void;
   readonly onEscape: () => void;
+  /** Follows a link to another design. */
+  readonly onOpenDesign?: (id: string) => void;
+  /** The page is there to ask things. */
+  readonly onShown?: () => void;
 }
 
 /** A design's live page. A new revision loads behind the old one, so the frame never flashes. */
 export function DesignPage(props: DesignPageProps) {
   const [shown, setShown] = useState(props.attachmentId);
-  const pages = shown === props.attachmentId ? [shown] : [shown, props.attachmentId];
+  const pages =
+    shown === props.attachmentId || props.hold === true ? [shown] : [shown, props.attachmentId];
   return pages.map((attachmentId) => (
     <DesignDocument
       key={attachmentId}
@@ -49,7 +57,9 @@ export function DesignPage(props: DesignPageProps) {
       attachmentId={attachmentId}
       incoming={attachmentId !== shown}
       onSettled={() => {
-        if (attachmentId === props.attachmentId) setShown(attachmentId);
+        if (attachmentId !== props.attachmentId) return;
+        setShown(attachmentId);
+        props.onShown?.();
       }}
     />
   ));
@@ -74,11 +84,14 @@ function DesignDocument(
     const size = readHtmlRenderContentSize(data);
     if (size !== undefined) {
       followHeight(size.height, frame.clientWidth, (height) => {
-        if (frame.isConnected) props.onHeight(attachmentId, Math.ceil(height));
+        if (frame.isConnected) props.onHeight?.(attachmentId, Math.ceil(height));
       });
       return;
     }
-    if (props.interactive && readHtmlRenderKeyDown(data)?.key === "Escape") props.onEscape();
+    if (!props.interactive) return;
+    if (readHtmlRenderKeyDown(data)?.key === "Escape") props.onEscape();
+    const linked = readDesignLink(data);
+    if (linked !== undefined) props.onOpenDesign?.(linked);
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- listens to the page's messages from commit on, before it can post its first height
   useLayoutEffect(() => {

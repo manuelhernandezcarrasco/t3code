@@ -26,10 +26,11 @@ export function useCanvasPages(input: {
   /** Of every page. */
   readonly designs: ReadonlyArray<Design>;
   readonly change: (edits: CanvasEdits) => Promise<void>;
+  readonly takeBack: (edits: CanvasEdits) => Promise<void>;
 }) {
   const gt = useGT();
   const messages = useMessages();
-  const { environmentId, projectId, pages, designs, change } = input;
+  const { environmentId, projectId, pages, designs, change, takeBack } = input;
   const addPage = useAtomCommand(designEnvironment.addPage, { reportFailure: false });
   const [store] = useState(() => designPlaceStore(environmentId, projectId));
   const place = useStore(store);
@@ -64,7 +65,9 @@ export function useCanvasPages(input: {
     shown,
     open,
     add,
-    reveal: (ids: ReadonlyArray<string>) => store.setState({ reveal: ids }),
+    reveal: (ids: ReadonlyArray<string>, options?: { readonly gently: boolean }) =>
+      store.setState({ reveal: ids, gently: options?.gently === true }),
+    gently: place.gently,
     /** The designs to reveal, once they are all here. */
     revealing:
       place.reveal !== null && place.reveal.every((id) => designs.some((d) => d.id === id))
@@ -90,16 +93,15 @@ export function useCanvasPages(input: {
       const neighbor = pages[position + 1] ?? pages[position - 1];
       if (neighbor === undefined) return;
       if (page.id === shown?.id) open(neighbor.id);
-      void change({ pages: [{ id: page.id, deleted: true }] });
+      const edits = { pages: [{ id: page.id, deleted: true }] };
+      void change(edits);
       const toastId = toastManager.add({
         type: "info",
         title: gt`Deleted ${{ title: page.name }}`,
         actionProps: {
           children: gt`Undo`,
           onClick: () => {
-            void change({ pages: [{ id: page.id, deleted: false, position }] }).then(() =>
-              open(page.id),
-            );
+            void takeBack(edits).then(() => open(page.id));
             toastManager.close(toastId);
           },
         },

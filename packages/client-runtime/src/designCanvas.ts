@@ -1,5 +1,5 @@
 import { type CanvasPageId, type ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { CanvasPage, Design, DesignAgent } from "@t3tools/contracts/design";
+import type { CanvasPage, Design, DesignAgent, DesignTokens } from "@t3tools/contracts/design";
 import type { PreviewAnnotationPayload } from "@t3tools/contracts/ipc";
 import type { ProjectScript } from "@t3tools/contracts/project";
 import {
@@ -142,18 +142,22 @@ export interface DesignRow {
   readonly group: string;
   readonly x: number;
   readonly y: number;
+  readonly ids: ReadonlyArray<string>;
 }
 
 /** A group's name sits above its leftmost, topmost corner. */
-export function designRows(boxes: ReadonlyArray<DesignBox>): ReadonlyArray<DesignRow> {
+export function designRows(
+  boxes: ReadonlyArray<DesignBox & { readonly id: string }>,
+): ReadonlyArray<DesignRow> {
   const rows = new Map<string, DesignRow>();
-  for (const { group, x, y } of boxes) {
+  for (const { id, group, x, y } of boxes) {
     if (group === null) continue;
     const row = rows.get(group);
     rows.set(group, {
       group,
       x: Math.min(x, row?.x ?? x),
       y: Math.min(y, row?.y ?? y),
+      ids: [...(row?.ids ?? []), id],
     });
   }
   return [...rows.values()];
@@ -238,10 +242,19 @@ export const DESIGN_SYSTEM_REQUEST =
   "Draw this project's design system as one sheet on the design canvas, titled \"Design system\". Take the colors, type, radii and shadows from the `system` in design_list and from the project's own tokens, and show its buttons, inputs, cards and other shared components in their real states. Look at the saved screens with design_read first. Do not invent a new style.";
 
 const isFile = ({ file }: Design) => file !== null;
-const isDrawn = ({ file }: Design) => file === null;
+/** Neither a file nor a note, so it is a page that can be built, edited and drawn again. */
+export const isDrawnDesign = ({ file, note }: Design) => file === null && note === null;
+
+/** How a copied selection reads anywhere else, which pasting on a canvas finds the designs by. */
+export const designReferences = (designs: ReadonlyArray<Design>) =>
+  designs.map((design) => `${designName(design)} (${designPageUrl(design.id)})`).join("\n");
+
+/** What to call it in a list: a note goes by its first words. */
+export const designName = ({ note, title }: Design) =>
+  note?.text.trim().split("\n", 1)[0]?.slice(0, 80) || title;
 
 export function designBuildRequest(selected: ReadonlyArray<Design>, note: string): string {
-  const designs = selected.filter(isDrawn);
+  const designs = selected.filter(isDrawnDesign);
   return [
     `Build ${nameDesigns(designs)} in this project. Look at ${
       designs.length === 1 ? "it" : "each of them"
@@ -255,8 +268,9 @@ function designScope(
   selected: ReadonlyArray<Design>,
   element: DesignElement | null,
 ): string {
-  const designs = selected.filter(isDrawn);
+  const designs = selected.filter(isDrawnDesign);
   const files = selected.filter(isFile);
+  const notes = selected.flatMap(({ note }) => (note === null || !note.text.trim() ? [] : [note]));
   const pageRef = `the canvas page "${page.name}" (${page.id})`;
   if (selected.length === 0) {
     return [
@@ -273,6 +287,7 @@ function designScope(
       : [
           `Work from ${files.length === 1 ? "this file" : "these files"} on the canvas: ${nameDesigns(files)}. Open each with design_read first. To show one in a design, use its t3-design: address as the URL. Leave the files themselves as they are.`,
         ]),
+    ...notes.map(({ text }) => `A sticky note the user picked with it says: "${text.trim()}".`),
     `Draw anything new on ${pageRef}.`,
     "Leave other designs on the canvas as they are; other agents may be working on them.",
   ].join(" ");
@@ -356,4 +371,45 @@ export function designAppScripts(packageJson: string): ReadonlyArray<ProjectScri
       icon: "play",
       runOnWorktreeCreate: false,
     }));
+}
+
+export type DesignTokenFormat = "css" | "tailwind" | "json";
+
+const numberedName = (prefix: string, index: number) => `${prefix}-${index + 1}`;
+
+/** The app's own style as code to paste into a project. */
+export function designTokensText(system: DesignTokens, format: DesignTokenFormat): string {
+  const counts: Record<string, number> = {};
+  const colors = new Map<string, string>();
+  for (const { name, role, value } of system.colors) {
+    if ([...colors.values()].includes(value)) continue;
+    const number = (counts[role] = (counts[role] ?? 0) + 1);
+    colors.set(name?.replace(/^--(?:color-)?/, "") ?? `${role}-${number}`, value);
+  }
+  const fonts = [...new Set(system.type.map(({ family }) => family))];
+  const sizes = [...new Set(system.type.map(({ size }) => size))].sort(
+    (a, b) => parseFloat(a) - parseFloat(b),
+  );
+  const groups = {
+    color: [...colors],
+    font: fonts.map((family, index) => [numberedName("family", index), `"${family}"`] as const),
+    text: sizes.map((size, index) => [numberedName("size", index), size] as const),
+    radius: system.radii.map(({ value }, index) => [numberedName("corner", index), value] as const),
+    shadow: system.shadows.map(
+      ({ value }, index) => [numberedName("depth", index), value] as const,
+    ),
+  };
+  if (format === "json") {
+    return `${JSON.stringify(
+      Object.fromEntries(
+        Object.entries(groups).map(([group, tokens]) => [group, Object.fromEntries(tokens)]),
+      ),
+      null,
+      2,
+    )}\n`;
+  }
+  const lines = Object.entries(groups).flatMap(([group, tokens]) =>
+    tokens.map(([name, value]) => `  --${group}-${name}: ${value};`),
+  );
+  return `${format === "css" ? ":root" : "@theme"} {\n${lines.join("\n")}\n}\n`;
 }

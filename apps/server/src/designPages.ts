@@ -6,11 +6,15 @@ import {
   DESIGN_FILE_MAX_PIXELS,
   type DesignAddFileInput,
   type DesignCaptureInput,
+  type DesignCopyInput,
   type DesignCreateInput,
+  type DesignEditInput,
   DESIGN_MAX_WIDTH,
   DESIGN_MIN_WIDTH,
   DesignError,
   type DesignFile,
+  type DesignImageInput,
+  type DesignImageResult,
 } from "@t3tools/contracts/design";
 import { DESIGN_DEVICES, designFileSize, designPageUrl } from "@t3tools/shared/design";
 import * as Context from "effect/Context";
@@ -33,6 +37,7 @@ import {
 import { makeIsServerInternalPath } from "./auth/serverInternalPaths.ts";
 import * as ServerConfig from "./config.ts";
 import * as DesignCanvas from "./designCanvas.ts";
+import { editDesignHtml } from "./designEdit.ts";
 import * as HtmlRender from "./htmlRender/HtmlRender.ts";
 import * as AttachmentClaims from "./orchestration-v2/AttachmentClaims.ts";
 import * as ServerBrowser from "./preview/ServerBrowser.ts";
@@ -56,7 +61,13 @@ export class DesignPages extends Context.Service<
     readonly create: (input: DesignCreateInput) => Effect.Effect<Design, DesignError>;
     /** Adds the page a browser tab shows. */
     readonly capture: (input: CaptureInput) => Effect.Effect<Design, DesignError>;
-    /** Adds a file the user uploaded. */
+    /** Copies designs, files and notes to a page, also from another project's canvas. */
+    readonly copy: (input: DesignCopyInput) => Effect.Effect<ReadonlyArray<DesignId>, DesignError>;
+    /** Saves the user's own change to one element as the design's next revision. */
+    readonly edit: (input: DesignEditInput) => Effect.Effect<Design, DesignError>;
+    /** A picture of the design as it shows now. */
+    readonly image: (input: DesignImageInput) => Effect.Effect<DesignImageResult, DesignError>;
+    /** Adds a file the user uploaded; an HTML page as a design that can be edited. */
     readonly addFile: (input: DesignAddFileInput) => Effect.Effect<Design, DesignError>;
     /** Adds a file on this machine, for an agent that may read it. */
     readonly addLocalFile: (
@@ -82,6 +93,7 @@ const MAX_VIEWABLE_BYTES = 5 * 1024 * 1024;
 const TEXT_FILE = /^\.(?:svg|txt|md|csv|json|xml|css|scss|less|html?|ya?ml|js|jsx|ts|tsx)$/;
 const MAX_TEXT_LENGTH = 200_000;
 const CANVAS_FILE = new RegExp(`${designPageUrl("design:")}[0-9a-f-]{36}`, "g");
+const HTML_FILE = /\.html?$/i;
 const MIME_TYPE = /^[\w.+-]+\/[\w.+-]+$/;
 
 /** An SVG's size, which its header does not hold like other pictures. */
@@ -132,21 +144,33 @@ const make = Effect.gen(function* () {
   const fail = (cause: { readonly message: string }) =>
     new DesignError({ message: cause.message, cause });
 
+  const storagePath = (attachmentId: string) =>
+    resolveAttachmentPathById({ attachmentsDir: config.attachmentsDir, attachmentId });
+
+  const shownRevision = (design: Design, revision = design.revision) => {
+    const shown = design.revisions.find((saved) => saved.revision === revision);
+    return shown === undefined
+      ? Effect.fail(
+          new DesignError({
+            message: `The page of "${design.title}" is missing.`,
+            designId: design.id,
+          }),
+        )
+      : Effect.succeed(shown);
+  };
+
   // A deleted project's pages go when the next page needs room, as nothing can show them.
+  const removeFiles = (attachmentIds: ReadonlyArray<string>) =>
+    Effect.forEach(
+      attachmentIds,
+      (attachmentId) => {
+        const path = storagePath(attachmentId);
+        return path === null ? Effect.void : removeAttachmentFiles(fileSystem, path);
+      },
+      { discard: true },
+    );
   const removeOrphans = canvas.forgetDeletedProjects.pipe(
-    Effect.flatMap((attachmentIds) =>
-      Effect.forEach(
-        attachmentIds,
-        (attachmentId) => {
-          const path = resolveAttachmentPathById({
-            attachmentsDir: config.attachmentsDir,
-            attachmentId,
-          });
-          return path === null ? Effect.void : removeAttachmentFiles(fileSystem, path);
-        },
-        { discard: true },
-      ),
-    ),
+    Effect.flatMap(removeFiles),
     Effect.catch((cause) =>
       Effect.logWarning("Could not remove the designs of a deleted project.", cause),
     ),
@@ -195,13 +219,7 @@ const make = Effect.gen(function* () {
     const source = yield* canvas.get(copyOf);
     const { design } = source;
     const width = input.width ?? design.width;
-    const shown = design.revisions.find(({ revision }) => revision === design.revision);
-    if (shown === undefined) {
-      return yield* new DesignError({
-        message: `The page of "${design.title}" is missing.`,
-        designId: copyOf,
-      });
-    }
+    const shown = yield* shownRevision(design);
     if (design.file !== null) {
       if (source.projectId !== projectId) {
         return yield* new DesignError({ message: "This file is on another project's canvas." });
@@ -233,6 +251,122 @@ const make = Effect.gen(function* () {
     });
   });
 
+  /** Another project's files go when it is deleted, so its designs bring their own along. */
+  const ownFile = Effect.fnUntraced(function* (projectId: ProjectId, attachmentId: string) {
+    const source = storagePath(attachmentId);
+    const extension = source === null ? "" : path.extname(source);
+    const id = createAttachmentId(projectId, extension);
+    const target =
+      id === null
+        ? null
+        : resolveAttachmentRelativePath({
+            attachmentsDir: config.attachmentsDir,
+            relativePath: `${id}${extension}`,
+          });
+    if (source === null || id === null || target === null) {
+      return yield* new DesignError({ message: "The design's page could not be read." });
+    }
+    yield* fileSystem.copyFile(source, target).pipe(Effect.mapError(fail));
+    const text = extractedTextPath(source);
+    yield* fileSystem.exists(text).pipe(
+      Effect.flatMap((exists) =>
+        exists ? fileSystem.copyFile(text, extractedTextPath(target)) : Effect.void,
+      ),
+      Effect.ignore,
+    );
+    return id;
+  });
+
+  const copy = Effect.fn("DesignPages.copy")(function* (input: DesignCopyInput) {
+    yield* removeOrphans;
+    const { at, ids, pageId, projectId, revision } = input;
+    const sources = yield* Effect.forEach(new Set(ids), canvas.get);
+    const made: string[] = [];
+    return yield* Effect.uninterruptible(
+      Effect.forEach(sources, ({ design, projectId: from }) =>
+        Effect.gen(function* () {
+          if (design.note !== null) return { design };
+          const saved = yield* shownRevision(design, revision);
+          if (from === projectId) return { design, revision: saved.revision };
+          const attachmentId = yield* ownFile(projectId, saved.attachmentId);
+          made.push(attachmentId);
+          return { design, revision: saved.revision, attachmentId };
+        }),
+      ).pipe(
+        Effect.flatMap((copies) => canvas.copy({ projectId, pageId, at, copies })),
+        Effect.onError(() => removeFiles(made).pipe(Effect.ignore)),
+      ),
+    );
+  });
+
+  const edit = Effect.fn("DesignPages.edit")(function* (input: DesignEditInput) {
+    const { edit, id, projectId, revision } = input;
+    const { design, projectId: owner } = yield* canvas.get(id);
+    if (owner !== projectId || design.file !== null || design.note !== null) {
+      return yield* new DesignError({ message: "Only a drawn page can be edited.", designId: id });
+    }
+    const shown = yield* shownRevision(design, revision);
+    const { change } = edit;
+    const tall =
+      change.type === "style"
+        ? Object.values(change.style).flatMap((value) =>
+            value === null ? [] : (HtmlRender.findInCss(value) ?? []),
+          )
+        : [];
+    if (tall.length > 0) {
+      return yield* new DesignError({
+        message: `A frame is as tall as its page, so ${tall[0]} has no size to follow. Use px.`,
+        designId: id,
+      });
+    }
+    const source = yield* htmlRender.readDesign(shown.attachmentId).pipe(Effect.mapError(fail));
+    const edited = editDesignHtml(source, edit);
+    if ("error" in edited) {
+      return yield* new DesignError({ message: edited.error, designId: id });
+    }
+    const html = change.type === "attribute" ? yield* inlineFiles(edited.html) : edited.html;
+    const { height } = shown;
+    const saved = yield* htmlRender
+      .publishDesign(
+        { html, owner: projectId, width: design.width, localImages: "ready", measure: false },
+        ({ attachmentId }) =>
+          canvas.save({
+            projectId,
+            id,
+            title: design.title,
+            width: design.width,
+            height,
+            attachmentId,
+            drawnBy: null,
+            changes: revision,
+          }),
+      )
+      .pipe(Effect.mapError((error) => (error._tag === "DesignError" ? error : fail(error))));
+    yield* canvas.forgetOldEdits(id).pipe(
+      Effect.flatMap(removeFiles),
+      Effect.catch((cause) => Effect.logWarning("Could not remove old edits of a design.", cause)),
+    );
+    return saved;
+  });
+
+  const image = Effect.fn("DesignPages.image")(function* (input: DesignImageInput) {
+    const { design, projectId } = yield* canvas.get(input.id);
+    if (projectId !== input.projectId || design.file !== null || design.note !== null) {
+      return yield* new DesignError({
+        message: "Only a drawn page has a picture.",
+        designId: input.id,
+      });
+    }
+    const { attachmentId } = yield* shownRevision(design);
+    const picture = yield* htmlRender
+      .designImage({ attachmentId, width: design.width, scale: input.scale })
+      .pipe(Effect.mapError(fail));
+    return {
+      png: picture.png,
+      complete: picture.capturedHeight >= picture.contentHeight,
+    } satisfies DesignImageResult;
+  });
+
   const capture = Effect.fn("DesignPages.capture")(function* (input: CaptureInput) {
     const page = yield* browser
       .capturePage({ threadId: input.threadId, tabId: input.tabId })
@@ -248,9 +382,6 @@ const make = Effect.gen(function* () {
       capture: { url: page.url, tokens: page.tokens },
     });
   });
-
-  const storagePath = (attachmentId: string) =>
-    resolveAttachmentPathById({ attachmentsDir: config.attachmentsDir, attachmentId });
 
   const addFile = Effect.fn("DesignPages.addFile")(function* (input: DesignAddFileInput) {
     yield* removeOrphans;
@@ -272,8 +403,40 @@ const make = Effect.gen(function* () {
         }).pipe(Effect.mapError(fail));
         const [claimed] = attachments;
         // An id that was already claimed belongs to a thread or to another design.
-        if (claimed === undefined || claimedPaths.length === 0) {
+        const [stored] = claimedPaths;
+        if (claimed === undefined || stored === undefined) {
           return yield* new DesignError({ message: "Upload the file again to add it." });
+        }
+        const html =
+          HTML_FILE.test(file.name) && file.sizeBytes <= HtmlRender.MAX_PAGE_BYTES
+            ? yield* fileSystem.readFileString(stored).pipe(
+                Effect.flatMap(htmlRender.importDesign),
+                // What cannot be a design is still a file, as it was given.
+                Effect.orElseSucceed(() => undefined),
+              )
+            : undefined;
+        if (html !== undefined) {
+          const width = DESIGN_DEVICES.desktop;
+          return yield* htmlRender
+            .publishDesign(
+              // The page is from outside, so no file of this machine is read for it.
+              { html, owner: projectId, width, localImages: "ready", measure: false },
+              (page) =>
+                canvas.save({
+                  projectId,
+                  page: pageId,
+                  title: file.name.replace(HTML_FILE, "").slice(0, TITLE_LENGTH).trim() || "HTML",
+                  width,
+                  height: blankHeight(width),
+                  attachmentId: page.attachmentId,
+                  at: { x, y },
+                  drawnBy: null,
+                }),
+            )
+            .pipe(
+              Effect.mapError((error) => (error._tag === "DesignError" ? error : fail(error))),
+              Effect.ensuring(AttachmentClaims.releaseClaimedAttachments(claimedPaths)),
+            );
         }
         return yield* canvas
           .save({
@@ -422,7 +585,17 @@ const make = Effect.gen(function* () {
     return inlined.size === 0 ? html : html.replace(CANVAS_FILE, (url) => inlined.get(url) ?? url);
   });
 
-  return DesignPages.of({ create, capture, addFile, addLocalFile, openFile, inlineFiles });
+  return DesignPages.of({
+    create,
+    capture,
+    copy,
+    edit,
+    image,
+    addFile,
+    addLocalFile,
+    openFile,
+    inlineFiles,
+  });
 });
 
 export const layer = Layer.effect(DesignPages, make);

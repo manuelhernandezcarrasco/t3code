@@ -6,7 +6,9 @@ import {
   Design,
   DesignAgent,
   DesignChanges,
+  DesignCopyInput,
   DesignGroup,
+  DesignNote,
   DesignTitle,
   DesignTokens,
   DesignWidth,
@@ -67,7 +69,9 @@ const DesignPutTool = Tool.make(DESIGN_PUT_TOOL_NAME, {
   ].join(" "),
   parameters: Schema.Struct({
     id: Schema.optionalKey(DesignId.annotate({ description: "Revise this design." })),
-    title: DesignTitle.annotate({ description: "Short name, such as `Pricing, editorial`." }),
+    title: DesignTitle.annotate({
+      description: "Short name, such as `Pricing, editorial`. With `id` the design keeps its own.",
+    }),
     group: Schema.optionalKey(
       DesignGroup.annotate({ description: "Row on the page, such as `Pricing page`." }),
     ),
@@ -107,7 +111,7 @@ const DesignPutTool = Tool.make(DESIGN_PUT_TOOL_NAME, {
 const DesignListTool = Tool.make("design_list", {
   ...shared,
   description:
-    "List the project canvas's `pages`, the designs on them (`capturedFrom` marks screens saved from the running app, `file` marks references, logos and other files the user added), the design `system` those screens use, and which threads work on which designs.",
+    "List the project canvas's `pages`, the designs on them (`capturedFrom` marks screens saved from the running app, `file` marks references, logos and other files the user added, `note` is a sticky note to follow), the design `system` those screens use, and which threads work on which designs.",
   parameters: Schema.Struct({
     pageId: Schema.optionalKey(
       CanvasPageId.annotate({ description: "Only the designs of this page." }),
@@ -184,9 +188,17 @@ export const DesignReadTool = Tool.make("design_read", {
 const DesignUpdateTool = Tool.make("design_update", {
   ...shared,
   description:
-    "Arrange the project's canvas without redrawing: move, resize, rename, regroup, star, show an older revision, delete or restore designs, and rename, reorder, delete or restore pages. Delete only when the user asks.",
+    "Arrange the project's canvas without redrawing: move, resize, rename, regroup, star, stack, show an older revision, delete or restore designs, copy them to a page, add sticky notes, and rename, reorder, delete or restore pages. Delete only when the user asks; `locked` designs stay where they are.",
   parameters: Schema.Struct({
     changes: Schema.optionalKey(DesignChanges),
+    copy: Schema.optionalKey(
+      Schema.Struct({ ids: DesignCopyInput.fields.ids, pageId: CanvasPageId }),
+    ),
+    notes: Schema.optionalKey(
+      Schema.Array(Schema.Struct({ ...DesignNote.fields, pageId: CanvasPageId })).check(
+        Schema.isMaxLength(20),
+      ),
+    ),
     pages: Schema.optionalKey(CanvasPageChanges),
   }),
   success: Schema.Struct({ pages: Schema.Array(CanvasPage), designs: Schema.Array(DesignSummary) }),

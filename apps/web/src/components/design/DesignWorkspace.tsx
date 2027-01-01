@@ -248,24 +248,16 @@ function ProjectDesigns(props: {
   const [pickedModel, setPickedModel] = useState<ModelSelection | null>(null);
   const modelSelection =
     pickedModel ?? scheduledTaskDefaultModel({ settings, providers, managedPolicy }, project);
-  const {
-    canvas,
-    pages,
-    designs,
-    agents,
-    loading,
-    error,
-    canEdit,
-    change,
-    pageUrl,
-    fileDownloadUrl,
-  } = useDesignCanvas(environmentId, project.id);
+  const source = useDesignCanvas(environmentId, project.id);
+  const { pages, designs, agents, loading, error, canEdit, change, takeBack, recordAdded, system } =
+    source;
   const pageActions = useCanvasPages({
     environmentId,
     projectId: project.id,
     pages,
     designs,
     change,
+    takeBack,
   });
   const { reveal, shown: page } = pageActions;
   const files = useDesignFiles(environmentId, project.id);
@@ -343,14 +335,9 @@ function ProjectDesigns(props: {
   const addScreen = async (width: number = DESIGN_DEVICES.desktop) => {
     if (page === null) return;
     const design = await add({ title: gt`New screen`, width, pageId: page.id });
-    if (design !== null) reveal([design.id]);
-  };
-  const duplicate = async (design: Design) => {
-    const copy = await add({
-      title: gt`${{ title: design.title }} copy`,
-      copyOf: design.id,
-    });
-    if (copy !== null) reveal([copy.id]);
+    if (design === null) return;
+    recordAdded([design.id], page.id);
+    reveal([design.id]);
   };
   /** One agent and one copy of the design for each idea, all drawing at the same time. */
   const exploreWithAgents = async (design: Design, count: number, direction: string) => {
@@ -471,17 +458,11 @@ function ProjectDesigns(props: {
         ) : (
           <>
             <DesignCanvasView
-              environmentId={environmentId}
+              source={source}
               viewport={designViewportStore(environmentId, page.id)}
               page={page}
-              pages={pages}
               pageActions={pageActions}
-              designs={designs.filter(({ pageId }) => pageId === page.id)}
               files={files}
-              fileDownloadUrl={fileDownloadUrl}
-              canEdit={canEdit}
-              pageUrl={pageUrl}
-              onChange={(changes) => void change({ changes })}
               onComment={(about, element, comment) => ask(agentFor(about), about, element, comment)}
               onVariations={(design, options) =>
                 void (options.delegate
@@ -500,7 +481,33 @@ function ProjectDesigns(props: {
               workspace={{
                 agents: agentViews,
                 askControls,
-                onDuplicate: (design) => void duplicate(design),
+                pagesList: (
+                  <nav
+                    aria-label={gt`Canvas pages`}
+                    className="surface-glass flex max-h-2/5 min-h-16 w-60 shrink-0 flex-col rounded-xl border p-1 shadow-lg"
+                  >
+                    <CanvasPageList
+                      pages={pages}
+                      designs={designs}
+                      canEdit={canEdit}
+                      actions={pageActions}
+                    />
+                  </nav>
+                ),
+                agentsList: (
+                  <DesignAgents
+                    agents={agentViews}
+                    pages={pages}
+                    designs={designs}
+                    openThreadId={search.agent ?? null}
+                    canEdit={canEdit}
+                    onOpen={openAgent}
+                    onRemove={({ threadId, pageId }) => {
+                      release(threadId, pageId);
+                      if (threadId === search.agent) onSearch({ ...search, agent: undefined });
+                    }}
+                  />
+                ),
                 empty: (
                   <Empty size="compact">
                     <EmptyHeader>
@@ -551,31 +558,6 @@ function ProjectDesigns(props: {
                 actions={pageActions}
               />
             </div>
-            <div className="pointer-events-none absolute top-3 bottom-56 left-3 flex flex-col gap-2 *:pointer-events-auto max-md:hidden">
-              <nav
-                aria-label={gt`Canvas pages`}
-                className="surface-glass flex min-h-0 w-60 flex-col rounded-xl border p-1 shadow-lg"
-              >
-                <CanvasPageList
-                  pages={pages}
-                  designs={designs}
-                  canEdit={canEdit}
-                  actions={pageActions}
-                />
-              </nav>
-              <DesignAgents
-                agents={agentViews}
-                pages={pages}
-                designs={designs}
-                openThreadId={search.agent ?? null}
-                canEdit={canEdit}
-                onOpen={openAgent}
-                onRemove={({ threadId, pageId }) => {
-                  release(threadId, pageId);
-                  if (threadId === search.agent) onSearch({ ...search, agent: undefined });
-                }}
-              />
-            </div>
           </>
         )}
       </div>
@@ -589,7 +571,7 @@ function ProjectDesigns(props: {
             onClose={() => onSearch({ ...search, panel: undefined })}
           />
           <DesignSystemPanel
-            system={canvas?.system ?? null}
+            system={system}
             canEdit={canEdit}
             onOpenApp={openApp}
             onDrawSheet={() => void ask(null, [], null, DESIGN_SYSTEM_REQUEST)}

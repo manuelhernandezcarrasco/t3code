@@ -1,6 +1,16 @@
-import type { Design, DesignFile, DesignTokens } from "@t3tools/contracts/design";
+import type {
+  Design,
+  DESIGN_ELEMENT_MARK_LENGTH,
+  DesignFile,
+  DesignNote,
+  DesignTokens,
+} from "@t3tools/contracts/design";
 
-import { DESIGN_HIT_METHOD, DESIGN_HIT_RESULT_METHOD } from "./htmlRender/protocol.ts";
+import {
+  DESIGN_ANSWER_METHOD,
+  DESIGN_ASK_METHOD,
+  DESIGN_OPEN_METHOD,
+} from "./htmlRender/protocol.ts";
 
 export const DESIGN_PUT_TOOL_NAME = "design_put";
 
@@ -25,11 +35,29 @@ export function designFileSize(file: Pick<DesignFile, "width" | "height">) {
   return { width, height: Math.max(1, Math.round((width * file.height) / file.width)) };
 }
 
-/** A picture keeps its shape at any width; a page is as tall as it was measured. */
+export const DESIGN_NOTE_WIDTH = 480;
+/** In canvas pixels, and large, as a canvas is mostly read from far away. */
+export const DESIGN_NOTE_TEXT = { size: 28, line: 40, padding: 32 } as const;
+
+/** About how tall a note is, until a client draws it. */
+function noteHeight(note: DesignNote, width: number) {
+  const { size, line, padding } = DESIGN_NOTE_TEXT;
+  const perLine = Math.max(4, Math.floor((width - 2 * padding) / (size * 0.52)));
+  const lines = note.text
+    .split("\n")
+    .reduce((total, text) => total + Math.max(1, Math.ceil(text.length / perLine)), 0);
+  return Math.max(160, lines * line + 2 * padding);
+}
+
+/**
+ * A picture keeps its shape at any width, and a note fits its words; a page is as tall as it was
+ * measured.
+ */
 export function designHeight(
-  design: Pick<Design, "file" | "width"> & { readonly height: number },
+  design: Pick<Design, "file" | "note" | "width"> & { readonly height: number },
 ): number {
-  const { file, width, height } = design;
+  const { file, note, width, height } = design;
+  if (note !== null) return noteHeight(note, width);
   return file === null || file.width === null || file.height === null
     ? height
     : Math.max(1, Math.round((width * file.height) / file.width));
@@ -81,6 +109,18 @@ export function placeDesign(
   );
 }
 
+/** Where copies go as one block: where it was when that is free, else the next free place beside it. */
+export function placeCopies(
+  existing: ReadonlyArray<DesignBox>,
+  block: Omit<DesignBox, "group">,
+): { readonly x: number; readonly y: number } {
+  for (let step = 0; step <= 12; step += 1) {
+    const x = block.x + step * (block.width + DESIGN_GAP);
+    if (!existing.some((design) => overlaps({ ...block, x }, design))) return { x, y: block.y };
+  }
+  return { x: block.x, y: below(existing) };
+}
+
 /** Reading order: lines from top to bottom, and each line from left to right. */
 function inReadingOrder<T extends DesignBox>(designs: ReadonlyArray<T>): ReadonlyArray<T> {
   const lines: T[][] = [];
@@ -127,6 +167,11 @@ const DESIGN_URL_PREFIX = "t3-design:";
 
 /** What a comment on a design gives as its page, so the agent knows which design to change. */
 export const designPageUrl = (designId: string) => `${DESIGN_URL_PREFIX}${designId}`;
+
+/** The designs, files and notes a text names, such as copied ones. */
+export const designIdsIn = (text: string): ReadonlyArray<string> => [
+  ...new Set([...text.matchAll(/t3-design:(design:[0-9a-f-]{36})/g)].flatMap(([, id]) => id ?? [])),
+];
 
 /** What a request about no screen in particular gives as its page. */
 export const DESIGN_CANVAS_URL = `${DESIGN_URL_PREFIX}canvas`;
@@ -183,55 +228,175 @@ export function mergeDesignTokens(captures: ReadonlyArray<DesignTokens>): Design
   };
 }
 
+/** In CSS pixels of the page. */
+export interface DesignRect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** An element of a design's page, as the page itself describes it. */
 export interface DesignElement {
   readonly tag: string;
   readonly selector: string;
   readonly text: string;
   readonly html: string;
-  readonly rect: {
-    readonly x: number;
-    readonly y: number;
-    readonly width: number;
-    readonly height: number;
-  };
+  readonly rect: DesignRect;
+  /** Which child element to take at each step, from the body down. */
+  readonly path: ReadonlyArray<number>;
+  /** Tells it from another element that took its place. */
+  readonly mark: string;
+  /** What it sits in, outermost first. */
+  readonly parents: ReadonlyArray<string>;
+  /** How many elements share its parent, and how many it holds. */
+  readonly siblings: number;
+  readonly children: number;
+  /** The text to edit: the one pointed at, or its only one. */
+  readonly textNode: { readonly index: number; readonly text: string } | null;
+  /** Computed values of `DESIGN_STYLE_NAMES`. */
+  readonly styles: Readonly<Record<string, string>>;
 }
 
-export function designHitMessage(id: number, x: number, y: number) {
-  return { jsonrpc: "2.0", method: DESIGN_HIT_METHOD, params: { id, x, y } } as const;
+/** What the canvas asks a page for. Styles are the ones it can show and change. */
+export const DESIGN_STYLE_NAMES = [
+  "display",
+  "flex-direction",
+  "justify-content",
+  "align-items",
+  "gap",
+  "width",
+  "height",
+  "padding-top",
+  "padding-right",
+  "padding-bottom",
+  "padding-left",
+  "margin-top",
+  "margin-right",
+  "margin-bottom",
+  "margin-left",
+  "font-family",
+  "font-size",
+  "font-weight",
+  "line-height",
+  "letter-spacing",
+  "text-align",
+  "color",
+  "background-color",
+  "background-image",
+  "border-top-width",
+  "border-top-style",
+  "border-top-color",
+  "border-radius",
+  "box-shadow",
+  "opacity",
+] as const;
+
+// Only its type is imported: each page loads this file, and the schemas are 90 kB.
+const MARK_LENGTH: typeof DESIGN_ELEMENT_MARK_LENGTH = 120;
+
+/** What an element says, or the start of its address when it is a picture. */
+export const designElementMark = (text: string, src: string | null) =>
+  (text.replace(/\s+/g, " ").trim() || (src ?? "")).slice(0, MARK_LENGTH);
+
+export type DesignQuestion =
+  | { readonly type: "at"; readonly x: number; readonly y: number }
+  | { readonly type: "path"; readonly path: ReadonlyArray<number> }
+  /** Shows styles until the page loads again, on top of what the source says. */
+  | {
+      readonly type: "try-style";
+      readonly path: ReadonlyArray<number>;
+      readonly style: Readonly<Record<string, string | null>>;
+    }
+  /** Lets the user type in the page, and answers when they are done. */
+  | {
+      readonly type: "edit-text";
+      readonly path: ReadonlyArray<number>;
+      readonly index: number;
+    }
+  | { readonly type: "markup"; readonly path: ReadonlyArray<number> };
+
+export interface DesignAnswer {
+  readonly id: number;
+  readonly element: DesignElement | null;
+  /** For `edit-text`, what the user left there, or null when they cancelled; for `markup`, the HTML. */
+  readonly text: string | null;
 }
 
-/** The page answers, and a page script can answer anything, so every field is checked. */
-export function readDesignHit(
-  data: unknown,
-): { readonly id: number; readonly element: DesignElement | null } | undefined {
-  if (typeof data !== "object" || data === null) return undefined;
-  const { jsonrpc, method, params } = data as Record<string, unknown>;
-  if (jsonrpc !== "2.0" || method !== DESIGN_HIT_RESULT_METHOD) return undefined;
-  if (typeof params !== "object" || params === null) return undefined;
-  const { id, element } = params as Record<string, unknown>;
-  if (typeof id !== "number") return undefined;
-  if (typeof element !== "object" || element === null) return { id, element: null };
-  const { tag, selector, text, html, rect } = element as Record<string, unknown>;
+export function designAskMessage(id: number, question: DesignQuestion) {
+  return { jsonrpc: "2.0", method: DESIGN_ASK_METHOD, params: { id, question } } as const;
+}
+
+const MAX_ANSWER_TEXT = 1_000_000;
+const MAX_EDIT_TEXT = 20_000;
+
+const record = (value: unknown) =>
+  typeof value === "object" && value !== null ? (value as Record<string, unknown>) : undefined;
+const count = (value: unknown) =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : 0;
+
+function readElement(value: unknown): DesignElement | null {
+  const element = record(value);
+  const rect = record(element?.rect);
+  if (element === undefined || rect === undefined) return null;
+  const { tag, selector, text, html, mark, path, parents, siblings, children, textNode, styles } =
+    element;
+  const { x, y, width, height } = rect;
   if (
     typeof tag !== "string" ||
     typeof selector !== "string" ||
     typeof text !== "string" ||
     typeof html !== "string" ||
-    typeof rect !== "object" ||
-    rect === null
+    typeof mark !== "string" ||
+    !Array.isArray(path) ||
+    path.length > 200 ||
+    !path.every((step) => Number.isSafeInteger(step) && step >= 0) ||
+    ![x, y, width, height].every(Number.isFinite)
   ) {
-    return { id, element: null };
+    return null;
   }
-  const { x, y, width, height } = rect as Record<string, unknown>;
-  if (![x, y, width, height].every(Number.isFinite)) return { id, element: null };
+  const computed = record(styles) ?? {};
+  const node = record(textNode);
+  return {
+    tag: tag.slice(0, 80),
+    selector: selector.slice(0, 1000),
+    text: text.slice(0, 200),
+    html: html.slice(0, 4000),
+    rect: { x, y, width, height } as DesignRect,
+    path: path as ReadonlyArray<number>,
+    mark: mark.slice(0, MARK_LENGTH),
+    parents: Array.isArray(parents)
+      ? parents.slice(-40).map((parent) => String(parent).slice(0, 80))
+      : [],
+    siblings: count(siblings),
+    children: count(children),
+    textNode:
+      node !== undefined && typeof node.text === "string" && node.text.length <= MAX_EDIT_TEXT
+        ? { index: count(node.index), text: node.text }
+        : null,
+    styles: Object.fromEntries(
+      DESIGN_STYLE_NAMES.map((name) => [name, String(computed[name] ?? "").slice(0, 2000)]),
+    ),
+  };
+}
+
+/** The page answers, and a page script can answer anything, so every field is checked. */
+export function readDesignAnswer(data: unknown): DesignAnswer | undefined {
+  const message = record(data);
+  if (message?.jsonrpc !== "2.0" || message.method !== DESIGN_ANSWER_METHOD) return undefined;
+  const { id, element, text } = record(message.params) ?? {};
+  if (typeof id !== "number") return undefined;
   return {
     id,
-    element: {
-      tag: tag.slice(0, 80),
-      selector: selector.slice(0, 1000),
-      text: text.slice(0, 200),
-      html: html.slice(0, 4000),
-      rect: { x, y, width, height } as DesignElement["rect"],
-    },
+    element: readElement(element),
+    text: typeof text === "string" && text.length <= MAX_ANSWER_TEXT ? text : null,
   };
+}
+
+/** The design a link on a page leads to, once the user follows it. */
+export function readDesignLink(data: unknown): string | undefined {
+  const message = record(data);
+  if (message?.jsonrpc !== "2.0" || message.method !== DESIGN_OPEN_METHOD) return undefined;
+  const { url } = record(message.params) ?? {};
+  return typeof url === "string" ? designIdsIn(url)[0] : undefined;
 }

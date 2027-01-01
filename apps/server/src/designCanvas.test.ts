@@ -252,4 +252,99 @@ it.layer(layer)("DesignCanvasService", (it) => {
       assert.include(unsaved.message, "no revision 9");
     }),
   );
+
+  it.effect("copies designs to any page with their layout, and keeps what they share", () =>
+    Effect.gen(function* () {
+      const designs = yield* DesignCanvas.DesignCanvasService;
+      const sql = yield* SqlClient.SqlClient;
+      const projectId = ProjectId.make("copied");
+      const one = yield* designs.save({ projectId, title: "One", group: "Set", ...page("one") });
+      const two = yield* designs.save({ projectId, title: "Two", group: "Set", ...page("two") });
+      const note = yield* designs.addNote({
+        projectId,
+        pageId: one.pageId,
+        note: { text: "Keep the header", color: "pink" },
+        at: { x: 0, y: -400 },
+      });
+      const other = yield* designs.addPage({ projectId, name: "Other" });
+      const copies = [one, two, note].map((design) => ({
+        design,
+        ...(design.note === null ? { revision: design.revision } : {}),
+      }));
+      const places = (ids: ReadonlyArray<string>) =>
+        designs
+          .list(projectId)
+          .pipe(
+            Effect.map((canvas) =>
+              ids.map((id) => canvas.designs.find((design) => design.id === id)!),
+            ),
+          );
+
+      // Nothing is in the way on the other page, so the copies land where the originals are.
+      const there = yield* places(
+        yield* designs.copy({ projectId, pageId: other.id, at: null, copies }),
+      );
+      assert.deepStrictEqual(
+        there.map(({ title, x, y, pageId }) => [title, x, y, pageId]),
+        [one, two, note].map(({ title, x, y }) => [title, x, y, other.id]),
+      );
+      assert.strictEqual(there[0]?.revisions[0]?.attachmentId, "one");
+      assert.strictEqual(there[2]?.note?.text, "Keep the header");
+      // On their own page they go beside the originals, in the same layout.
+      const beside = yield* places(
+        yield* designs.copy({ projectId, pageId: one.pageId, at: null, copies }),
+      );
+      assert.isAbove(beside[0]!.x, two.x + two.width);
+      assert.strictEqual(beside[1]!.x - beside[0]!.x, two.x - one.x);
+      assert.isAbove(Math.min(...beside.map(({ z }) => z)), two.z);
+
+      yield* designs.update(projectId, { changes: [{ id: one.id, locked: true }] });
+      const held = yield* designs
+        .update(projectId, { changes: [{ id: one.id, x: 9 }] })
+        .pipe(Effect.flip);
+      assert.include(held.message, "is locked");
+
+      // Only the newest edits by hand stay, and a page that a copy shows is never given up.
+      const edit = (revision: number) =>
+        designs.save({
+          projectId,
+          id: two.id,
+          title: "Two",
+          ...page(`two-${revision}`),
+          changes: revision - 1,
+        });
+      yield* Effect.forEach(
+        Array.from({ length: 102 }, (_, index) => index + 2),
+        edit,
+      );
+      const late = yield* edit(3).pipe(Effect.flip);
+      assert.include(late.message, "changed in the meantime");
+      const edited = (yield* designs.get(two.id)).design;
+      assert.deepStrictEqual(
+        edited.revisions.map(({ revision }) => revision),
+        [103, 1],
+      );
+      yield* designs.save({ projectId, id: two.id, title: "Two", ...page("agent", "drawer") });
+      yield* designs.update(projectId, { changes: [{ id: two.id, revision: 50 }] });
+      assert.deepStrictEqual(
+        (yield* designs.get(two.id)).design.revisions.map(({ revision }) => revision),
+        [104, 103, 50, 1],
+      );
+      yield* sql`
+        UPDATE design_revisions SET attachment_id = 'two-2' WHERE design_id = ${there[1]!.id}
+      `;
+      assert.deepStrictEqual(yield* designs.forgetOldEdits(two.id), []);
+      // The last edit before an agent's version is one the user can still open.
+      yield* designs.update(projectId, { changes: [{ id: two.id, revision: 104 }] });
+      yield* Effect.forEach(
+        Array.from({ length: 101 }, (_, index) => index + 105),
+        edit,
+      );
+      assert.lengthOf(yield* designs.forgetOldEdits(two.id), 100);
+      assert.deepStrictEqual(
+        (yield* designs.get(two.id)).design.revisions.map(({ revision }) => revision),
+        [205, 104, 103, 1],
+      );
+    }),
+  );
 });

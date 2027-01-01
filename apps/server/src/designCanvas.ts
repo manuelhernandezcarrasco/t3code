@@ -17,11 +17,18 @@ import {
   type DesignChange,
   DesignError,
   DesignFile,
+  DesignNote,
   DesignRevision,
   DesignTokens,
   type DesignUpdateResult,
 } from "@t3tools/contracts/design";
-import { designHeight, mergeDesignTokens, placeDesign } from "@t3tools/shared/design";
+import {
+  DESIGN_NOTE_WIDTH,
+  designHeight,
+  mergeDesignTokens,
+  placeCopies,
+  placeDesign,
+} from "@t3tools/shared/design";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -41,6 +48,8 @@ import * as Stream from "effect/Stream";
 const MAX_DESIGNS = 500;
 /** What a canvas lists of each design. Older revisions stay saved. */
 const LISTED_REVISIONS = 20;
+/** How many of the user's own edits of a design stay saved, as each one is a whole page. */
+const SAVED_EDITS = 101;
 
 const PAGE_ID_PREFIX = "canvas-page:";
 const FIRST_PAGE_NAME = "Page 1";
@@ -67,6 +76,22 @@ interface SaveDesignInput {
   readonly file?: DesignFile | undefined;
   /** Where a new design goes, instead of the next free place. */
   readonly at?: { readonly x: number; readonly y: number } | undefined;
+  /** The revision this one changes; fails when the canvas shows another one by now. */
+  readonly changes?: number | undefined;
+}
+
+interface CopyDesignsInput {
+  readonly projectId: ProjectId;
+  readonly pageId: CanvasPageId;
+  /** The top left corner of the copies, instead of a free place. */
+  readonly at: { readonly x: number; readonly y: number } | null;
+  readonly copies: ReadonlyArray<{
+    readonly design: Design;
+    /** The revision to copy; unset for a note. */
+    readonly revision?: number | undefined;
+    /** A copy of the page for another project, which must not share files with this one. */
+    readonly attachmentId?: string | undefined;
+  }>;
 }
 
 export class DesignCanvasService extends Context.Service<
@@ -81,11 +106,24 @@ export class DesignCanvasService extends Context.Service<
       id: DesignId,
     ) => Effect.Effect<{ readonly projectId: ProjectId; readonly design: Design }, DesignError>;
     readonly save: (input: SaveDesignInput) => Effect.Effect<Design, DesignError>;
+    /** Forgets a design's oldest edits by hand and returns the page files nothing shows now. */
+    readonly forgetOldEdits: (id: DesignId) => Effect.Effect<ReadonlyArray<string>, DesignError>;
+    readonly addNote: (input: {
+      readonly projectId: ProjectId;
+      readonly pageId: CanvasPageId;
+      readonly note: DesignNote;
+      /** Defaults to the next free place. */
+      readonly at?: { readonly x: number; readonly y: number } | undefined;
+    }) => Effect.Effect<Design, DesignError>;
+    /** Returns the ids of the copies, in the same order. */
+    readonly copy: (input: CopyDesignsInput) => Effect.Effect<ReadonlyArray<DesignId>, DesignError>;
     readonly update: (
       projectId: ProjectId,
       edits: {
         readonly changes?: ReadonlyArray<DesignChange> | undefined;
         readonly pages?: ReadonlyArray<CanvasPageChange> | undefined;
+        /** New notes, each at a free place. */
+        readonly notes?: ReadonlyArray<DesignNote & { readonly pageId: CanvasPageId }> | undefined;
       },
     ) => Effect.Effect<DesignUpdateResult, DesignError>;
     /** Adds an empty page at the end, or a copy of a page right after it. */
@@ -100,7 +138,9 @@ export class DesignCanvasService extends Context.Service<
 const Row = Schema.Struct({
   ...Design.fields,
   starred: Schema.BooleanFromBit,
+  locked: Schema.BooleanFromBit,
   file: Schema.NullOr(Schema.fromJsonString(DesignFile)),
+  note: Schema.NullOr(Schema.fromJsonString(DesignNote)),
   revisions: Schema.fromJsonString(Schema.Array(DesignRevision)),
   projectId: Schema.String,
 });
@@ -116,6 +156,8 @@ const decodeAgents = Schema.decodeUnknownEffect(
 const decodePages = Schema.decodeUnknownEffect(Schema.Array(CanvasPage));
 const FileJson = Schema.fromJsonString(DesignFile);
 const encodeFile = Schema.encodeEffect(FileJson);
+const NoteJson = Schema.fromJsonString(DesignNote);
+const encodeNote = Schema.encodeEffect(NoteJson);
 const decodePlaced = Schema.decodeUnknownEffect(
   Schema.Array(
     Schema.Struct({
@@ -127,6 +169,7 @@ const decodePlaced = Schema.decodeUnknownEffect(
       width: Schema.Int,
       height: Schema.Int,
       file: Schema.NullOr(FileJson),
+      note: Schema.NullOr(NoteJson),
     }),
   ),
 );
@@ -240,9 +283,9 @@ const make = Effect.gen(function* () {
   const placedDesigns = (projectId: ProjectId) =>
     sql`
       SELECT designs.design_id AS id, page_id AS "pageId", group_name AS "group", x, y, width,
-        shown.height, file
+        COALESCE(shown.height, 0) AS height, file, note
       FROM designs
-      JOIN design_revisions AS shown USING (design_id, revision)
+      LEFT JOIN design_revisions AS shown USING (design_id, revision)
       WHERE designs.project_id = ${projectId} AND deleted_at IS NULL
         AND page_id IN (${livePageIds})
     `.pipe(
@@ -255,27 +298,44 @@ const make = Effect.gen(function* () {
       `A project's canvas holds up to ${MAX_DESIGNS} designs and files. Update a design by its id, or ask the user which to delete.`,
     );
 
+  /** A revision the user made by editing the page, rather than by adding it. */
+  const isEdit = (revision: Statement.Fragment) =>
+    sql`(${revision}.thread_id IS NULL AND ${revision}.revision > 1)`;
+
+  /** An edit that another one followed, which only undoing goes back to. */
+  const isEditStep = (revision: Statement.Fragment) =>
+    sql`(${isEdit(revision)} AND COALESCE((
+      SELECT ${isEdit(sql`next`)} FROM design_revisions AS next
+      WHERE next.design_id = ${revision}.design_id AND next.revision > ${revision}.revision
+      ORDER BY next.revision LIMIT 1
+    ), 0))`;
+
+  /** What is added goes over what is there. */
+  const nextZ = (pageId: CanvasPageId) =>
+    sql`(SELECT COALESCE(MAX(z), -1) + 1 FROM designs WHERE page_id = ${pageId})`;
+
   const readDesigns = (where: Statement.Fragment) =>
     sql`
       SELECT
         design_id AS "id", project_id AS "projectId", page_id AS "pageId", file, title, group_name AS "group", x, y, width,
-        starred, captured_from AS "capturedFrom", revision, created_at AS "createdAt", updated_at AS "updatedAt",
+        z, locked, note, starred, captured_from AS "capturedFrom", revision, created_at AS "createdAt", updated_at AS "updatedAt",
         (
           SELECT json_group_array(json_object(
             'revision', listed.revision, 'attachmentId', listed.attachment_id,
             'height', listed.height, 'threadId', listed.thread_id, 'model', listed.model, 'createdAt', listed.created_at
           ))
           FROM (
-            SELECT * FROM design_revisions AS saved
-            WHERE saved.design_id = designs.design_id
-              AND (
-                saved.revision = designs.revision
-                OR saved.revision > (
-                  SELECT MAX(revision) FROM design_revisions
-                  WHERE design_id = designs.design_id
-                ) - ${LISTED_REVISIONS}
-              )
-            ORDER BY saved.revision DESC
+            SELECT * FROM (
+              SELECT * FROM design_revisions AS saved
+              WHERE saved.design_id = designs.design_id
+                AND (
+                  saved.revision = designs.revision
+                  OR NOT ${isEditStep(sql`saved`)}
+                )
+              ORDER BY saved.revision = designs.revision DESC, saved.revision DESC
+              LIMIT ${LISTED_REVISIONS}
+            )
+            ORDER BY revision DESC
           ) AS listed
         ) AS "revisions"
       FROM designs
@@ -284,7 +344,7 @@ const make = Effect.gen(function* () {
           SELECT 1 FROM projection_projects AS project
           WHERE project.project_id = designs.project_id AND project.deleted_at IS NOT NULL
         )
-      ORDER BY created_at, design_id
+      ORDER BY created_at, z, design_id
     `.pipe(Effect.flatMap(decodeRows));
 
   const list = Effect.fn("DesignCanvasService.list")(
@@ -451,21 +511,26 @@ const make = Effect.gen(function* () {
           );
         yield* sql`
           INSERT INTO designs
-            (design_id, project_id, page_id, title, group_name, x, y, width, captured_from,
+            (design_id, project_id, page_id, title, group_name, x, y, z, width, captured_from,
               capture_tokens, file, revision, created_at, updated_at)
           VALUES
             (${id}, ${projectId}, ${target.id}, ${input.title}, ${group}, ${x}, ${y},
-              ${input.width}, ${input.capture?.url ?? null}, ${tokens}, ${file}, 1, ${now}, ${now})
+              ${nextZ(target.id)}, ${input.width}, ${input.capture?.url ?? null}, ${tokens}, ${file}, 1, ${now}, ${now})
         `;
       } else {
-        const latest = yield* sql<{ readonly revision: number }>`
-          SELECT MAX(design_revisions.revision) AS revision
+        const latest = yield* sql<{ readonly revision: number; readonly shown: number }>`
+          SELECT MAX(design_revisions.revision) AS revision, designs.revision AS shown
           FROM designs JOIN design_revisions USING (design_id)
           WHERE design_id = ${id} AND designs.project_id = ${projectId} AND deleted_at IS NULL
             AND file IS NULL AND page_id IN (${livePageIds})
           GROUP BY design_id
         `;
         if (latest[0] === undefined) return yield* notOnCanvas(id);
+        if (input.changes !== undefined && input.changes !== latest[0].shown) {
+          return yield* fail("This design changed in the meantime. Try that again.", {
+            designId: id,
+          });
+        }
         revision = latest[0].revision + 1;
         yield* sql`
           UPDATE designs
@@ -504,6 +569,37 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const insertNote = Effect.fnUntraced(function* (
+    input: Parameters<DesignCanvasService["Service"]["addNote"]>[0],
+    now: string,
+  ) {
+    const { note, pageId, projectId } = input;
+    const pages = yield* storedPages(projectId, now);
+    if (!pages.some(({ id }) => id === pageId)) return yield* noPage(pageId);
+    const existing = yield* placedDesigns(projectId);
+    if (existing.length >= MAX_DESIGNS) return yield* tooManyDesigns();
+    const id = DesignId.make(`design:${yield* random.uuidV4()}`);
+    const size = { file: null, note, width: DESIGN_NOTE_WIDTH, height: 0 };
+    const { x, y } =
+      input.at ??
+      placeDesign(
+        existing.filter((design) => design.pageId === pageId),
+        null,
+        { ...size, height: designHeight(size) },
+      );
+    yield* sql`
+      INSERT INTO designs
+        (design_id, project_id, page_id, title, x, y, z, width, note, revision, created_at, updated_at)
+      VALUES
+        (${id}, ${projectId}, ${pageId}, 'Note', ${x}, ${y}, ${nextZ(pageId)}, ${size.width},
+          ${yield* encodeNote(note)}, 0, ${now}, ${now})
+    `;
+    const [saved] = yield* readDesigns(sql`design_id = ${id}`);
+    if (saved === undefined) return yield* notOnCanvas(id);
+    const { projectId: _projectId, ...design } = saved;
+    return design;
+  });
+
   const update = Effect.fn("DesignCanvasService.update")(function* (
     projectId: ProjectId,
     edits: Parameters<DesignCanvasService["Service"]["update"]>[1],
@@ -536,6 +632,24 @@ const make = Effect.gen(function* () {
       let placed: Placed | null = null;
       for (const edit of edits.changes ?? []) {
         const { id, pageId } = edit;
+        const [current] = yield* sql<{
+          readonly title: string;
+          readonly locked: number;
+          readonly isNote: number;
+        }>`
+          SELECT title, locked, note IS NOT NULL AS "isNote" FROM designs
+          WHERE design_id = ${id} AND project_id = ${projectId}
+        `;
+        if (current === undefined) return yield* notOnCanvas(id);
+        const moves = [pageId, edit.x, edit.y, edit.width].some((value) => value !== undefined);
+        if (current.locked === 1 && edit.locked !== false && (moves || edit.deleted === true)) {
+          return yield* fail(`"${current.title}" is locked, so it stays where it is.`, {
+            designId: id,
+          });
+        }
+        if (edit.note !== undefined && current.isNote === 0) {
+          return yield* fail(`"${current.title}" is not a note.`, { designId: id });
+        }
         if (pageId !== undefined && !pages.some((page) => page.id === pageId)) {
           return yield* noPage(pageId);
         }
@@ -574,23 +688,152 @@ const make = Effect.gen(function* () {
           ...(edit.x === undefined ? {} : { x: edit.x }),
           ...(edit.y === undefined ? {} : { y: edit.y }),
           ...(edit.width === undefined ? {} : { width: edit.width }),
+          ...(edit.z === undefined ? {} : { z: edit.z }),
+          ...(edit.locked === undefined ? {} : { locked: edit.locked ? 1 : 0 }),
+          ...(edit.note === undefined ? {} : { note: yield* encodeNote(edit.note) }),
           ...(edit.starred === undefined ? {} : { starred: edit.starred ? 1 : 0 }),
           ...(edit.revision === undefined ? {} : { revision: edit.revision }),
           ...(edit.deleted === undefined ? {} : { deleted_at: edit.deleted ? now : null }),
           updated_at: now,
         };
-        const updated = yield* sql`
-          UPDATE designs SET ${sql.update(fields)}
-          WHERE design_id = ${id} AND project_id = ${projectId}
-          RETURNING design_id
-        `;
-        if (updated.length === 0) return yield* notOnCanvas(id);
+        yield* sql`UPDATE designs SET ${sql.update(fields)} WHERE design_id = ${id}`;
+      }
+      for (const { pageId, ...note } of edits.notes ?? []) {
+        yield* insertNote({ projectId, pageId, note }, now);
       }
       return { updatedAt: now };
     });
     return yield* sql.withTransaction(write).pipe(
       orFail("Could not update the design canvas."),
       Effect.tap(() => PubSub.publish(changes, projectId)),
+      Effect.uninterruptible,
+    );
+  });
+
+  const forgetOldEdits = (id: DesignId) =>
+    sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const forgotten = yield* sql<{ readonly id: string }>`
+            DELETE FROM design_revisions
+            WHERE design_id = ${id} AND ${isEditStep(sql`design_revisions`)}
+              AND revision <> (SELECT revision FROM designs WHERE design_id = ${id})
+              AND revision NOT IN (
+                SELECT edits.revision FROM design_revisions AS edits
+                WHERE edits.design_id = ${id} AND ${isEdit(sql`edits`)}
+                ORDER BY edits.revision DESC LIMIT ${SAVED_EDITS}
+              )
+            RETURNING attachment_id AS id
+          `;
+          // A copy of the design may share its page.
+          return yield* Effect.filter(
+            forgotten.map((saved) => saved.id),
+            (attachmentId) =>
+              sql`SELECT 1 FROM design_revisions WHERE attachment_id = ${attachmentId} LIMIT 1`.pipe(
+                Effect.map((uses) => uses.length === 0),
+              ),
+          );
+        }),
+      )
+      .pipe(
+        orFail("Could not remove old edits."),
+        Effect.withSpan("DesignCanvasService.forgetOldEdits"),
+      );
+
+  /** The copy shares the saved page's file unless it gets its own. */
+  const insertCopy = Effect.fnUntraced(function* (input: {
+    readonly id: DesignId;
+    readonly revision?: number | undefined;
+    readonly attachmentId?: string | undefined;
+    readonly projectId: ProjectId;
+    readonly pageId: CanvasPageId;
+    readonly now: string;
+  }) {
+    const copy = DesignId.make(`design:${yield* random.uuidV4()}`);
+    const saved = yield* sql`
+      INSERT INTO design_revisions
+        (design_id, revision, thread_id, attachment_id, height, model, created_at)
+      SELECT ${copy}, 1, saved.thread_id, COALESCE(${input.attachmentId ?? null}, saved.attachment_id),
+        saved.height, saved.model, ${input.now}
+      FROM designs JOIN design_revisions AS saved USING (design_id)
+      WHERE designs.design_id = ${input.id}
+        AND saved.revision = COALESCE(${input.revision ?? null}, designs.revision)
+      RETURNING revision
+    `;
+    const [made] = yield* sql<{ readonly isNote: number }>`
+      INSERT INTO designs
+        (design_id, project_id, page_id, title, group_name, x, y, z, width, captured_from, file,
+          note, revision, created_at, updated_at)
+      SELECT ${copy}, ${input.projectId}, ${input.pageId}, title, group_name, x, y, z, width,
+        captured_from, file, note, CASE WHEN note IS NULL THEN 1 ELSE 0 END, ${input.now}, ${input.now}
+      FROM designs WHERE design_id = ${input.id}
+      RETURNING note IS NOT NULL AS "isNote"
+    `;
+    // The edit to copy may just have been forgotten.
+    if (made === undefined || (made.isNote === 0 && saved.length === 0)) {
+      return yield* notOnCanvas(input.id);
+    }
+    return copy;
+  });
+
+  const copy = Effect.fn("DesignCanvasService.copy")(function* (input: CopyDesignsInput) {
+    const { at, pageId, projectId } = input;
+    const now = DateTime.formatIso(yield* DateTime.now);
+    const write = Effect.gen(function* () {
+      const pages = yield* storedPages(projectId, now);
+      if (!pages.some(({ id }) => id === pageId)) return yield* noPage(pageId);
+      const existing = yield* placedDesigns(projectId);
+      if (existing.length + input.copies.length > MAX_DESIGNS) return yield* tooManyDesigns();
+      const boxes = input.copies.map(({ design, revision }) => ({
+        ...design,
+        height: designHeight({
+          ...design,
+          height:
+            design.revisions.find((saved) => saved.revision === (revision ?? design.revision))
+              ?.height ?? 0,
+        }),
+      }));
+      const left = Math.min(...boxes.map(({ x }) => x));
+      const top = Math.min(...boxes.map(({ y }) => y));
+      const spot =
+        at ??
+        placeCopies(
+          existing.filter((design) => design.pageId === pageId),
+          {
+            x: left,
+            y: top,
+            width: Math.max(...boxes.map(({ x, width }) => x + width)) - left,
+            height: Math.max(...boxes.map(({ y, height }) => y + height)) - top,
+          },
+        );
+      const [over] = yield* sql<{ readonly z: number }>`SELECT ${nextZ(pageId)} AS z`;
+      const lowest = Math.min(...boxes.map(({ z }) => z));
+      return yield* Effect.forEach(input.copies, ({ design, revision, attachmentId }) =>
+        insertCopy({ id: design.id, revision, attachmentId, projectId, pageId, now }).pipe(
+          Effect.tap(
+            (id) => sql`
+              UPDATE designs SET x = ${design.x - left + spot.x}, y = ${design.y - top + spot.y},
+                z = ${design.z - lowest + (over?.z ?? 0)}
+              WHERE design_id = ${id}
+            `,
+          ),
+        ),
+      );
+    });
+    return yield* sql.withTransaction(write).pipe(
+      orFail("Could not copy the designs."),
+      Effect.tap(() => PubSub.publish(changes, projectId)),
+      Effect.uninterruptible,
+    );
+  });
+
+  const addNote = Effect.fn("DesignCanvasService.addNote")(function* (
+    input: Parameters<DesignCanvasService["Service"]["addNote"]>[0],
+  ) {
+    const now = DateTime.formatIso(yield* DateTime.now);
+    return yield* sql.withTransaction(insertNote(input, now)).pipe(
+      orFail("Could not add the note."),
+      Effect.tap(() => PubSub.publish(changes, input.projectId)),
       Effect.uninterruptible,
     );
   });
@@ -608,23 +851,12 @@ const make = Effect.gen(function* () {
       const existing = yield* placedDesigns(projectId);
       const copied = existing.filter(({ pageId }) => pageId === copyOf);
       if (existing.length + copied.length > MAX_DESIGNS) return yield* tooManyDesigns();
-      // The copies share the saved page files, which stay until the project itself is deleted.
       for (const { id } of copied) {
-        const copy = DesignId.make(`design:${yield* random.uuidV4()}`);
+        const copy = yield* insertCopy({ id, projectId, pageId: page.id, now });
         yield* sql`
-          INSERT INTO design_revisions
-            (design_id, revision, thread_id, attachment_id, height, model, created_at)
-          SELECT ${copy}, 1, shown.thread_id, shown.attachment_id, shown.height, shown.model, ${now}
-          FROM designs JOIN design_revisions AS shown USING (design_id, revision)
-          WHERE designs.design_id = ${id}
-        `;
-        yield* sql`
-          INSERT INTO designs
-            (design_id, project_id, page_id, title, group_name, x, y, width, starred,
-              captured_from, file, revision, created_at, updated_at)
-          SELECT ${copy}, project_id, ${page.id}, title, group_name, x, y, width, starred,
-            captured_from, file, 1, created_at, ${now}
-          FROM designs WHERE design_id = ${id}
+          UPDATE designs SET (starred, locked, created_at) = (
+            SELECT starred, locked, created_at FROM designs WHERE design_id = ${id}
+          ) WHERE design_id = ${copy}
         `;
       }
       return page;
@@ -642,6 +874,9 @@ const make = Effect.gen(function* () {
     subscribe,
     get,
     save,
+    forgetOldEdits,
+    addNote,
+    copy,
     update,
     addPage,
     assign,

@@ -20,11 +20,37 @@ You can also start with an empty screen, duplicate one, or ask an agent to save 
 
 Give each flow, feature, or round of ideas its own page. Choose **+** next to **Pages** to add one, and right-click a page to rename, duplicate, reorder, or delete it. Deleting a page takes its designs with it, and **Undo** brings all of them back.
 
-To move something, right-click it and choose **Move to page**. `Page Up` and `Page Down` switch pages. Agents see the pages too, so you can ask one to sort your screens or to draw on a page by name.
+`Page Up` and `Page Down` switch pages. Agents see the pages too, so you can ask one to sort your screens or to draw on a page by name.
+
+The list under **Pages** shows everything on the page. Search it with `mod+f` to find a design on any page.
+
+## Copy, move, and undo
+
+Copy designs with `mod+c`, open another page or another project, and paste with `mod+v`. They keep their layout and the version you see. Cut with `mod+x` to move them instead, with all their versions.
+
+- **Duplicate**: Press `mod+d`, or hold `Alt` while you drag.
+- **Undo and redo**: `mod+z` and `mod+shift+z` step back and forth through your own changes, including edits inside a page. If an agent has changed that design since, the step is skipped, so you never undo an agent's work by accident.
+- **Line things up**: Designs snap to each other while you drag. Hold `mod` to move freely, or select several for alignment and equal spacing. Hold `Alt` and point at another design to see the distance.
+- **Keep together**: `mod+g` groups the selection under a name. Click the name to select the whole group.
+- **Lock**: A locked design stays put, for you and for agents, while you work around it.
+
+Press `?` on the canvas for every shortcut.
+
+## Edit a page by hand
+
+Small changes do not need an agent. Double-click a part of a design and the panel on the right shows its text, colors, type, spacing, and layout. Double-click again to type right on the page. `mod+d` duplicates the part, the arrow keys move it among its neighbors, and `Delete` removes it.
+
+If you have saved a screen from your app, its colors and fonts are offered first. Edits become a new version, so the original is always under **Versions**. A part that a script draws cannot be edited this way; ask an agent instead.
+
+To try a flow, pick a link, choose **Open another screen**, and click through it in the preview.
+
+## Add notes
+
+Press `S`, or paste some text, to put a note next to your designs. Agents read notes, so a brief or a list of open questions works well as one.
 
 ## Add images and files
 
-Drop files onto the canvas, paste a copied image, or press `I` to choose some. Logos, photos, moodboards, fonts, briefs, and spreadsheets can all sit next to your designs. Images and videos show as they are, and anything else shows as a card. Each file can be up to 50 MB.
+Drop files onto the canvas, paste a copied image, or press `I` to choose some. HTML, as a file or pasted code, becomes a design you can edit, and pasted SVG code becomes an image. Logos, photos, moodboards, fonts, briefs, and spreadsheets can all sit next to your designs. Images and videos show as they are, and anything else shows as a card. Each file can be up to 50 MB.
 
 Select what you added and say what to make from it: "a landing page in this style, with this logo". Agents can look at the images, read text files, and place your files in the pages they draw. An agent with full access can also add files from your computer or your project.
 
@@ -46,7 +72,8 @@ Drawing changes only the canvas, never your project's files.
 
 - **Check other sizes**: Drag the right edge of a design, or pick a device width.
 - **Try it**: Press `P` to scroll and click inside the pages, and `Esc` to go back.
-- **Go back**: Right-click a design and open **Versions**. It lists the latest 20.
+- **Preview it**: Press `Shift+P` to fill the window with a design. **All** shows it at phone, tablet, and desktop width side by side.
+- **Go back**: Select a design and choose one of its **Versions**, or put an older one beside it to compare.
 
 Star the designs you want to keep in the running. Agents can see the stars, so "combine the starred ones" works.
 
@@ -54,7 +81,9 @@ Star the designs you want to keep in the running. Agents can see the stars, so "
 
 Select it and choose **Build**. The agent reads the page and implements it with your project's own components. Add a note first to say where it belongs.
 
-To use a design in another thread, right-click it, choose **Copy reference for a chat**, and paste it there. You can also copy or download its HTML.
+To use a design in another thread, copy it and paste it into the chat.
+
+For your own code, double-click a part and copy its CSS or HTML. **Design system** copies your app's style as CSS variables, a Tailwind theme, or JSON. To share a design, copy it or save it as a PNG, or download its HTML.
 
 ## Good to know
 

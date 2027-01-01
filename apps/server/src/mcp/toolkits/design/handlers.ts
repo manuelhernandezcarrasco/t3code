@@ -63,10 +63,13 @@ export const layer = McpToolAccess.toLayer(DesignToolkit, {
           message: `Design ${input.id} is on another project's canvas. Read it with design_read, then draw your version here without an id.`,
         });
       }
-      if (previous !== undefined && previous.design.file !== null) {
+      if (
+        previous !== undefined &&
+        (previous.design.file !== null || previous.design.note !== null)
+      ) {
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",
-          message: `${input.id} is a file, which cannot be redrawn. Draw a new design without an id.`,
+          message: `${input.id} is a file or a note, which cannot be redrawn. Draw a new design without an id.`,
         });
       }
       const drawnBy = { threadId, model: caller?.modelSelection.model ?? null };
@@ -102,7 +105,8 @@ export const layer = McpToolAccess.toLayer(DesignToolkit, {
                 projectId,
                 page: input.page,
                 id: input.id,
-                title: input.title,
+                // The user may have renamed it since; design_update renames on purpose.
+                title: previous?.design.title ?? input.title,
                 group: input.group,
                 width,
                 height: height ?? UNMEASURED_HEIGHT,
@@ -165,13 +169,16 @@ export const layer = McpToolAccess.toLayer(DesignToolkit, {
       return { design: summary(design) };
     }),
   ),
-  design_update: McpToolAccess.actsAsCaller((edits) =>
+  design_update: McpToolAccess.actsAsCaller(({ copy, ...edits }) =>
     Effect.gen(function* () {
       const designs = yield* DesignCanvasModule.DesignCanvasService;
+      const pages = yield* DesignPages.DesignPages;
       const projectId = yield* callerProject;
-      const canvas = yield* designs
-        .update(projectId, edits)
-        .pipe(Effect.andThen(designs.list(projectId)), Effect.mapError(toFailure));
+      const canvas = yield* Effect.gen(function* () {
+        if (edits.changes ?? edits.pages ?? edits.notes) yield* designs.update(projectId, edits);
+        if (copy !== undefined) yield* pages.copy({ projectId, at: null, ...copy });
+        return yield* designs.list(projectId);
+      }).pipe(Effect.mapError(toFailure));
       return { pages: canvas.pages, designs: canvas.designs.map(summary) };
     }),
   ),
@@ -184,6 +191,7 @@ export const layerRead = McpToolAccess.toLayer(DesignReadToolkit, {
       const htmlRender = yield* HtmlRender.HtmlRender;
       const { limits } = yield* loadCaller();
       const { design } = yield* designs.get(id).pipe(Effect.mapError(toFailure));
+      if (design.note !== null) return { design: summary(design), text: design.note.text };
       const shown = design.revisions.find(
         (saved) => saved.revision === (revision ?? design.revision),
       );

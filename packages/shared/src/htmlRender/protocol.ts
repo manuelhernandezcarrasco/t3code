@@ -17,5 +17,6 @@ export const FILE_PREVIEW_RESTORE_SCROLL_METHOD = "t3/file-preview/restore-scrol
 export const FILE_PREVIEW_SCROLL_RESTORED_METHOD = "t3/notifications/file-preview-scroll-restored";
 export const SELECTION_METHOD = "t3/notifications/selection";
 
-export const DESIGN_HIT_METHOD = "t3/design/hit";
-export const DESIGN_HIT_RESULT_METHOD = "t3/design/hit-result";
+export const DESIGN_ASK_METHOD = "t3/design/ask";
+export const DESIGN_ANSWER_METHOD = "t3/design/answer";
+export const DESIGN_OPEN_METHOD = "t3/design/open";

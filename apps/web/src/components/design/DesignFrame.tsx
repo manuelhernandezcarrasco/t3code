@@ -1,16 +1,19 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { Design } from "@t3tools/contracts/design";
 import { designName, shownDesignRevision } from "@t3tools/client-runtime/design-canvas";
-import type { DesignElement } from "@t3tools/shared/design";
+import { type DesignElement, designHeight } from "@t3tools/shared/design";
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { useGT } from "gt-react";
 import { LockIcon, StarIcon } from "lucide-react";
+import { memo } from "react";
+import { useStore } from "zustand";
 
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 
 import { Input } from "../ui/input";
 import { DesignAgentIcon } from "./DesignAgents";
+import { type DesignDragStore, dragOffset } from "./designDragStore";
 import { DesignFileView } from "./DesignFileView";
 import { DesignNoteView } from "./DesignNoteView";
 import { DesignPage } from "./DesignPage";
@@ -39,14 +42,16 @@ function ElementOutline(props: { readonly element: DesignElement; readonly picke
   );
 }
 
-export function DesignFrame(props: {
+/** Memoized, so a change to one design does not draw the hundreds of others again. */
+export const DesignFrame = memo(function DesignFrame(props: {
   readonly environmentId: EnvironmentId;
   readonly design: Design;
-  /** Where it shows now, with a move or resize in progress applied. */
+  /** Its place, which a drag moves it from. */
   readonly x: number;
   readonly y: number;
   readonly width: number;
   readonly height: number;
+  readonly drag: DesignDragStore;
   readonly live: boolean;
   /** Changes to load the page again. */
   readonly reload: number;
@@ -69,8 +74,18 @@ export function DesignFrame(props: {
   readonly agents: ReadonlyArray<DesignAgentView>;
 }) {
   const gt = useGT();
-  const { design, selected, width } = props;
+  const { design, drag, selected } = props;
   const { file, note } = design;
+  const by = useStore(drag, (state) => dragOffset(state, design.id));
+  const resized = useStore(drag, ({ resizing }) =>
+    resizing?.id === design.id ? resizing.width : null,
+  );
+  const width = resized ?? props.width;
+  // A picture keeps its shape; anything else stays as tall until it is measured again.
+  const height =
+    resized === null || file === null
+      ? props.height
+      : designHeight({ file, note, width, height: props.height });
   const name = designName(design);
   const working = props.agents.filter((agent) => agent.working);
   const revision = shownDesignRevision(design);
@@ -83,7 +98,13 @@ export function DesignFrame(props: {
     <div
       data-design-id={design.id}
       className={cn("absolute", props.cut && "opacity-50")}
-      style={{ left: props.x, top: props.y, width, height: props.height, zIndex: design.z }}
+      style={{
+        left: props.x + (by?.x ?? 0),
+        top: props.y + (by?.y ?? 0),
+        width,
+        height,
+        zIndex: design.z,
+      }}
     >
       <div
         data-design-label
@@ -240,4 +261,4 @@ export function DesignFrame(props: {
       ) : null}
     </div>
   );
-}
+});

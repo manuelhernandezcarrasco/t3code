@@ -82,6 +82,7 @@ import { DesignAgentIcon, DesignAgents } from "./DesignAgents";
 import { DesignApp } from "./DesignApp";
 import { DesignCanvasView } from "./DesignCanvasView";
 import { DesignSystemPanel } from "./DesignSystemPanel";
+import { DesignTour } from "./DesignTour";
 import { designViewportStore } from "./designViewportStore";
 import {
   type DesignSearch,
@@ -456,7 +457,7 @@ function ProjectDesigns(props: {
             )}
           </Empty>
         ) : (
-          <>
+          <DesignTour enabled={canEdit} onOpenApp={openApp}>
             <DesignCanvasView
               source={source}
               viewport={designViewportStore(environmentId, page.id)}
@@ -558,7 +559,7 @@ function ProjectDesigns(props: {
                 actions={pageActions}
               />
             </div>
-          </>
+          </DesignTour>
         )}
       </div>
       {search.panel === "system" ? (

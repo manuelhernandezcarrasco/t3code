@@ -23,6 +23,7 @@ import {
 import {
   base as baseCss,
   bootstrap,
+  designInspector,
   escape,
   nativeOpenImage,
   selection,
@@ -40,6 +41,10 @@ export const HTML_RENDER_MAX_TITLE_LENGTH = 200;
 
 export interface HtmlRenderReference {
   readonly attachmentId: string;
+  /** Set for a page drawn on the thread's design canvas, which clients can open there. */
+  readonly designId?: string;
+  /** The width the design was drawn for. */
+  readonly designWidth?: number;
   readonly title: string;
   readonly height: number;
   readonly heights?: ReadonlyArray<readonly [width: number, height: number]>;
@@ -73,7 +78,10 @@ function readMeasuredHeights(value: unknown) {
 
 export function readHtmlRenderReference(value: unknown): HtmlRenderReference | undefined {
   if (typeof value !== "object" || value === null) return undefined;
-  const { attachmentId, title, height, heights } = value as Record<string, unknown>;
+  const { attachmentId, designId, designWidth, title, height, heights } = value as Record<
+    string,
+    unknown
+  >;
   if (
     typeof attachmentId !== "string" ||
     attachmentId.length === 0 ||
@@ -87,6 +95,12 @@ export function readHtmlRenderReference(value: unknown): HtmlRenderReference | u
   const measured = readMeasuredHeights(heights);
   return {
     attachmentId,
+    ...(typeof designId === "string" && designId.length > 0 && designId.length <= 256
+      ? { designId }
+      : {}),
+    ...(typeof designWidth === "number" && designWidth >= 1 && designWidth <= 10_000
+      ? { designWidth }
+      : {}),
     title: title.trim().slice(0, HTML_RENDER_MAX_TITLE_LENGTH) || "HTML",
     height: clampHtmlRenderHeight(height),
     ...(measured === undefined ? {} : { heights: measured }),
@@ -96,6 +110,8 @@ export function readHtmlRenderReference(value: unknown): HtmlRenderReference | u
 export function htmlRenderReferencesEqual(left: HtmlRenderReference, right: HtmlRenderReference) {
   return (
     left.attachmentId === right.attachmentId &&
+    left.designId === right.designId &&
+    left.designWidth === right.designWidth &&
     left.title === right.title &&
     left.height === right.height &&
     (left.heights ?? []).length === (right.heights ?? []).length &&
@@ -572,18 +588,37 @@ function hasViewportMeta(markup: string): boolean {
   return false;
 }
 
-function bootstrapMarkup(markup: string): string {
+// A design looks the same for everyone, so it starts from a plain white page, not the app theme.
+const DESIGN_BASE_CSS =
+  ":root{color-scheme:light}html{background:#fff;-webkit-text-size-adjust:100%}body{margin:0}";
+
+const DESIGN_BOOTSTRAP_START = "<!--t3-design-->";
+const DESIGN_BOOTSTRAP_END = "<!--/t3-design-->";
+
+/** A saved design as its author wrote it, so a copy can be edited and saved again. */
+export function stripDesignBootstrap(html: string): string {
+  const start = html.indexOf(DESIGN_BOOTSTRAP_START);
+  const end = html.indexOf(DESIGN_BOOTSTRAP_END, start);
+  return start === -1 || end === -1
+    ? html
+    : html.slice(0, start) + html.slice(end + DESIGN_BOOTSTRAP_END.length);
+}
+
+function bootstrapMarkup(markup: string, design: boolean): string {
   const dark = htmlRenderTheme(T3_CODE_DARK_THEME_COLORS, "dark");
   const light = htmlRenderTheme(T3_CODE_LIGHT_THEME_COLORS, "light");
   const defaultCss = `${rootRule(dark)}@media (prefers-color-scheme: light){${rootRule(light)}}`;
   return [
+    design ? DESIGN_BOOTSTRAP_START : "",
     /<meta\s[^<>]*charset/i.test(markup.slice(0, 4096)) ? "" : '<meta charset="utf-8">',
     hasViewportMeta(markup)
       ? ""
       : '<meta name="viewport" content="width=device-width, initial-scale=1">',
-    `<style id="t3-theme">${defaultCss}</style>`,
-    `<style>${baseCss}</style>`,
+    ...(design
+      ? [`<style id="t3-theme" data-fixed>${DESIGN_BASE_CSS}</style>`]
+      : [`<style id="t3-theme">${defaultCss}</style>`, `<style>${baseCss}</style>`]),
     `<script>${bootstrap}</script>`,
+    design ? DESIGN_BOOTSTRAP_END : "",
   ].join("");
 }
 
@@ -614,9 +649,12 @@ const blankNonMarkup = (html: string) => {
   return parts.join("");
 };
 
-export function injectHtmlRenderBootstrap(html: string): string {
+export function injectHtmlRenderBootstrap(
+  html: string,
+  options: { readonly design?: boolean } = {},
+): string {
   const scan = blankNonMarkup(html);
-  const markup = bootstrapMarkup(scan);
+  const markup = bootstrapMarkup(scan, options.design === true);
   const headOpen = /<head(?:\s(?:[^"'<>]|"[^"]*"|'[^']*')*)?>/i.exec(scan);
   if (headOpen) {
     const at = headOpen.index + headOpen[0].length;
@@ -678,6 +716,10 @@ export function filePreviewRestoreScrollMessage(scroll: FilePreviewScroll) {
 export const HTML_RENDER_SELECTION_PARAM = "t3-selection";
 export const HTML_RENDER_SELECTION_SCRIPT = `<script>${selection}</script>`;
 export const HTML_RENDER_NATIVE_SELECTION_SCRIPT = `${selection}true;`;
+
+export const HTML_RENDER_DESIGN_PARAM = "t3-design";
+/** Answers the design canvas's questions about what sits at a point. */
+export const HTML_RENDER_DESIGN_SCRIPT = `<script>${designInspector}</script>`;
 
 export function readHtmlRenderSelection(data: unknown) {
   if (typeof data !== "object" || data === null) return undefined;

@@ -2,6 +2,7 @@ import {
   ArrowLeftIcon,
   ArrowRightIcon,
   ChartNoAxesColumnIcon,
+  FrameIcon,
   SettingsIcon,
   GiftIcon,
 } from "lucide-react";
@@ -24,7 +25,11 @@ import { hasMcpFailuresAtom } from "../../state/presentation";
 import { primaryServerKeybindingsAtom } from "../../state/server";
 import { useWrappedUnopened } from "../../state/wrappedNotice";
 import { cn } from "../../lib/utils";
-import { useIssuesSupported, usePullRequestsSupported } from "../../state/environments";
+import {
+  useDesignsSupported,
+  useIssuesSupported,
+  usePullRequestsSupported,
+} from "../../state/environments";
 import { T3Wordmark } from "../T3Wordmark";
 import {
   resolveEnvironmentIdentificationPillLabel,
@@ -43,6 +48,7 @@ import {
   useSidebarMobile,
 } from "../ui/sidebar";
 import { readPullRequestListPreferences } from "../pullRequest/pullRequestListPreferences";
+import { designSearchForRoute } from "../design/designWorkspaceRoute";
 import { readIssueListPreferences } from "../issue/issueListPreferences";
 import { IssueGlyph } from "../issue/issuePresentation";
 import { isSidebarUtilityPage, useNavigateToMainApp } from "./mainAppLocation";
@@ -255,6 +261,8 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const isWrappedUnopened = useWrappedUnopened();
   const pullRequestsSupported = usePullRequestsSupported();
   const issuesSupported = useIssuesSupported();
+  const designsSupported = useDesignsSupported();
+  const router = useRouter();
   const [hiddenEntries] = useHiddenNavigationEntries();
   const closeMobileSidebar = () => {
     if (isMobile) {
@@ -271,6 +279,10 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const handleIssuesClick = () => {
     closeMobileSidebar();
     void navigate({ to: "/issues", search: readIssueListPreferences() });
+  };
+  const handleDesignClick = () => {
+    closeMobileSidebar();
+    void navigate({ to: "/design", search: designSearchForRoute(router) });
   };
   const handleSettingsClick = () => {
     closeMobileSidebar();
@@ -335,6 +347,13 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
               icon={<IssueGlyph.issue />}
               label={gt({ context: "sidebar link to the list of issues" })`Issues`}
               onClick={handleIssuesClick}
+            />
+          ) : null}
+          {designsSupported ? (
+            <SidebarUtilityItem
+              icon={<FrameIcon />}
+              label={gt`T3 Design`}
+              onClick={handleDesignClick}
             />
           ) : null}
           {!hiddenEntries.includes("usage") ? (

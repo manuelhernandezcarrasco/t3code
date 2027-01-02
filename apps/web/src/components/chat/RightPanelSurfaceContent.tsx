@@ -44,6 +44,9 @@ import {
 const PreviewPanel = lazyPanel(async () => ({
   default: (await import("../preview/PreviewPanel")).PreviewPanel,
 }));
+const DesignPanel = lazyPanel(async () => ({
+  default: (await import("../design/DesignPanel")).DesignPanel,
+}));
 const DiffPanel = lazyPanel(() => import("../DiffPanel"));
 const DevicePanel = lazyPanel(async () => ({
   default: (await import("../device/DevicePanel")).DevicePanel,
@@ -288,6 +291,21 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
           />
         </Suspense>
       );
+    case "design": {
+      const { projectId } = props.files;
+      if (projectId === undefined) return null;
+      return (
+        <Suspense fallback={null}>
+          <DesignPanel
+            key={`${scopedThreadKey(threadRef)}:${projectId}`}
+            threadRef={threadRef}
+            projectId={projectId}
+            composerDraftTarget={props.composerDraftTarget}
+            onSendAnnotation={props.onSendAnnotation}
+          />
+        </Suspense>
+      );
+    }
     case "pull-request": {
       const pullRequest = props.pullRequest;
       if (!pullRequest.capabilityKnown) return <PullRequestDetailGhost />;

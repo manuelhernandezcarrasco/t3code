@@ -6,6 +6,7 @@ import {
   injectHtmlRenderBootstrap,
   readHtmlRenderImageRequest,
   readHtmlRenderLinkRequest,
+  stripDesignBootstrap,
 } from "./htmlRender.ts";
 import { htmlRenderFromToolItem } from "./toolOutput.ts";
 
@@ -53,6 +54,15 @@ describe("htmlRenderFrameHeight", () => {
 });
 
 describe("injectHtmlRenderBootstrap", () => {
+  it("gives a design no app theme, and hands its author's page back unchanged", () => {
+    const html =
+      "<!doctype html><html><head><style>body{color:red}</style></head><body>x</body></html>";
+    const injected = injectHtmlRenderBootstrap(html, { design: true });
+    expect(injected).not.toContain("--background");
+    expect(injected.indexOf("data-fixed")).toBeLessThan(injected.indexOf("color:red"));
+    expect(stripDesignBootstrap(injected)).toBe(html);
+  });
+
   it("puts the theme ahead of the page's own head content", () => {
     const html =
       "<!doctype html><html><head><style>:root{--background:red}</style></head><body>x</body></html>";

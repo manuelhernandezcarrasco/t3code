@@ -24,6 +24,7 @@ import {
   type AssistantCitationSourceAnchor,
 } from "~/lib/assistantTextSelection";
 import { responseContextRecord } from "~/lib/composerContextRecords";
+import { DesignTimelineCard } from "../design/DesignTimelineCard";
 import { Button } from "../ui/button";
 import { ProposedPlanCard } from "./ProposedPlanCard";
 import { ThreadFindTimelineContext } from "./ThreadFindProvider";
@@ -453,6 +454,15 @@ export function HtmlRenderTimelineRow({
 
   if (ctx.renderHtmlRender) {
     return <div className="min-w-0 px-1">{ctx.renderHtmlRender(row)}</div>;
+  }
+  if (row.htmlRender.designId !== undefined && threadRef) {
+    return (
+      <DesignTimelineCard
+        threadRef={threadRef}
+        designId={row.htmlRender.designId}
+        htmlRender={row.htmlRender}
+      />
+    );
   }
   return (
     <div className="html-preview-lane relative min-w-0 px-1">

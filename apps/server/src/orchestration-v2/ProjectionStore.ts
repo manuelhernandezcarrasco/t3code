@@ -10733,6 +10733,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           WHERE thread.thread_id = ${threadId}
             AND json_extract(message.value, '$.status') = 'pending'
         `;
+        // The project's canvas keeps its pages after the thread that drew them is gone.
+        const canvasPages = new Set(
+          (yield* sql<{ id: string }>`
+            SELECT attachment_id AS id FROM design_revisions WHERE thread_id = ${threadId}
+          `).map((row) => row.id),
+        );
         return [
           ...new Set([
             ...(yield* unshownRunAttachmentIds(
@@ -10743,7 +10749,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             ...guestFiles.map((row) => row.id),
             ...released.flat(),
           ]),
-        ];
+        ].filter((id) => !canvasPages.has(id));
       },
       (effect, threadId) =>
         effect.pipe(Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause }))),

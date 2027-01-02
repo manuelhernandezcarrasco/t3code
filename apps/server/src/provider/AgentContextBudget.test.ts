@@ -27,6 +27,9 @@ import * as ServerConfig from "../config.ts";
 import * as DeviceService from "../device/DeviceService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as EnvironmentThemeService from "../environmentTheme.ts";
+import * as DesignCanvas from "../designCanvas.ts";
+import * as DesignPages from "../designPages.ts";
+import * as HtmlRender from "../htmlRender/HtmlRender.ts";
 import * as HomeWidgets from "../homeWidgets.ts";
 import * as GitManager from "../git/GitManager.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
@@ -206,6 +209,7 @@ const layerIdentityAndStores = Layer.mergeAll(
   AnalyticsService.layer,
   DocumentText.layer,
   EnvironmentThemeService.layer,
+  DesignCanvas.layer,
   HomeWidgets.layer,
   HostResources.layer,
   ProjectStore.layer,
@@ -230,7 +234,7 @@ const layerIdentityAndStores = Layer.mergeAll(
 ).pipe(Layer.provideMerge(layerSecrets));
 
 const layerVcs = Layer.mergeAll(
-  ServerBrowser.layer,
+  DesignPages.layer.pipe(Layer.provide(HtmlRender.layer), Layer.provideMerge(ServerBrowser.layer)),
   GitVcsDriver.layer,
   VcsDriverRegistry.layer,
   Layer.effect(DeviceService.DeviceService, DeviceService.makeWithHosts(new Map())),

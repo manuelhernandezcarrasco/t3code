@@ -1,3 +1,4 @@
+import { DESIGN_PUT_TOOL_NAME } from "./design.ts";
 import {
   isProviderSendTurnSupportedImageMimeType,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
@@ -297,9 +298,11 @@ export function htmlRenderFromToolItem(item: {
   readonly toolName: string | null | undefined;
   readonly output?: unknown;
 }): HtmlRenderReference | undefined {
+  const toolId = resolveT3McpToolId(item.toolName);
   if (
     item.toolName !== OPENCODE_CODE_MODE_TOOL_NAME &&
-    resolveT3McpToolId(item.toolName) !== HTML_RENDER_TOOL_NAME
+    toolId !== HTML_RENDER_TOOL_NAME &&
+    toolId !== DESIGN_PUT_TOOL_NAME
   ) {
     return undefined;
   }

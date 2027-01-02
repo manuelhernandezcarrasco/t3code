@@ -58,10 +58,11 @@ export default function WorkflowThreadPane({
     });
     return <LinkedThread key={surface.id} panelRef={null} surface={surface} visible />;
   }
-  return <ConnectedWorkflowThreadPane threadRef={threadRef} />;
+  return <EmbeddedThreadPane threadRef={threadRef} />;
 }
 
-function ConnectedWorkflowThreadPane({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
+/** A thread's own chat, composer included, on a page that is not the thread's. */
+export function EmbeddedThreadPane({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
   const gt = useGT();
   const openThreadPage = useOpenThreadPage();
   const shell = useQuietThreadShell(threadRef);

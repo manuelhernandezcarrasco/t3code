@@ -1,4 +1,4 @@
-import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { safeDecodeURIComponent } from "@t3tools/shared/markdownLinks";
@@ -12,6 +12,7 @@ import {
   htmlRenderTheme,
   htmlRenderThemeFragment,
   injectHtmlRenderBootstrap,
+  stripDesignBootstrap,
   type HtmlRenderReference,
 } from "@t3tools/shared/htmlRender";
 import {
@@ -27,13 +28,18 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { openMediaFile } from "../assets/MediaFile.ts";
 import { extractedTextPath, resolveAttachmentRelativePath } from "../attachmentPaths.ts";
-import { createAttachmentId, removeAttachmentFiles } from "../attachmentStore.ts";
+import {
+  createAttachmentId,
+  removeAttachmentFiles,
+  resolveAttachmentPathById,
+} from "../attachmentStore.ts";
 import { makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
 import { resolveRootCliCommand } from "../cli/invocation.ts";
 import * as ServerConfig from "../config.ts";
@@ -45,7 +51,7 @@ import * as PreviewBrowserHost from "../preview/PreviewBrowserHost.ts";
 
 const MIB = 1024 * 1024;
 const MAX_IMAGE_BYTES = 10 * MIB;
-const MAX_PAGE_BYTES = 25 * MIB;
+export const MAX_PAGE_BYTES = 25 * MIB;
 const HTML_FILE_EXTENSION = /\.html?$/i;
 // Like the image check, judge the bytes: a renamed .env or key does not start like a page.
 const HTML_DOCUMENT_START = /^\s*<(?:!doctype\s+html|html)[\s>]/i;
@@ -152,12 +158,36 @@ const CSS_VIEWPORT_HEIGHT_UNIT = new RegExp(
   "gi",
 );
 
-const findInCss = (css: string) => {
+/** The first length in a CSS value or sheet that follows the height of the frame. */
+export const findInCss = (css: string) => {
   for (const [, found] of css.matchAll(CSS_VIEWPORT_HEIGHT_UNIT)) {
     if (found !== undefined) return found;
   }
   return undefined;
 };
+
+const VIEWPORT_PIXELS = 9;
+const cssInPixels = (css: string) =>
+  css.replace(CSS_VIEWPORT_HEIGHT_UNIT, (found, length: string | undefined) =>
+    length === undefined ? found : `${Math.round(parseFloat(length) * VIEWPORT_PIXELS)}px`,
+  );
+
+/** A page made for a window, such as an exported one, with heights that suit a frame. */
+const viewportHeightsInPixels = (html: string) =>
+  html.replace(
+    HTML_CSS_SOURCE,
+    (source, _scriptTag, script?: string, sheet?: string, tag?: string) =>
+      script === undefined && sheet !== undefined
+        ? source.replace(sheet, () => cssInPixels(sheet))
+        : tag === undefined
+          ? source
+          : source.replace(TAG_STYLE, (attribute, ...values: ReadonlyArray<unknown>) => {
+              const css = values.slice(0, 3).find((value) => typeof value === "string" && value);
+              return typeof css === "string"
+                ? attribute.replace(css, () => cssInPixels(css))
+                : attribute;
+            }),
+  );
 
 // A style attribute is CSS once its character references are decoded.
 const findInStyleAttributes = (tag: string) => {
@@ -203,6 +233,15 @@ export class HtmlRenderStoreError extends Schema.TaggedError<HtmlRenderStoreErro
   }
 }
 
+export class HtmlRenderDesignMissingError extends Schema.TaggedError<HtmlRenderDesignMissingError>()(
+  "HtmlRenderDesignMissingError",
+  { cause: Schema.optional(Schema.Defect()) },
+) {
+  override get message(): string {
+    return "The design's page could not be read.";
+  }
+}
+
 export type HtmlRenderPrepareError =
   | HtmlRenderImagesNotFoundError
   | HtmlRenderLocalImagesDeniedError
@@ -219,6 +258,19 @@ export interface HtmlPreview {
   readonly capturedHeight: number;
   readonly consoleMessages: ReadonlyArray<HeadlessChrome.ConsoleMessage>;
   readonly missingImages?: ReadonlyArray<string>;
+}
+
+type HtmlRenderBrowserFailure =
+  | PreviewBrowser.PreviewBrowserInstallError
+  | PreviewBrowser.PreviewBrowserInstallingError
+  | PreviewBrowser.PreviewBrowserUnsupportedError
+  | PreviewBrowserHost.PreviewBrowserHostError
+  | HeadlessChrome.HtmlRenderBrowserError;
+
+export interface DesignPage {
+  readonly attachmentId: string;
+  /** Unset when the headless browser is not installed. */
+  readonly heights: HtmlRenderReference["heights"];
 }
 
 export class HtmlRender extends Context.Service<
@@ -244,6 +296,63 @@ export class HtmlRender extends Context.Service<
       | HtmlRenderPrepareError
       | HtmlRenderStoreError
     >;
+    /**
+     * Saves a page for the design canvas, which draws it without the app theme. `save` records it;
+     * when that fails or is interrupted, the page's files go too.
+     */
+    readonly publishDesign: <A, E, R>(
+      input: HtmlRenderSource & {
+        /** Whose files the page is stored with: a canvas outlives the thread that draws on it. */
+        readonly owner: ProjectId;
+        readonly width: number;
+        /** `ready` for a page the server wrote or saved, which names no files to read. */
+        readonly localImages: boolean | "ready";
+        /** False for a change by hand, which has to show at once. The canvas measures live pages. */
+        readonly measure?: false;
+        /** Fills in what the checked page names that is on the canvas. */
+        readonly fill?: (html: string) => Effect.Effect<string, E, R>;
+      },
+      save: (page: DesignPage) => Effect.Effect<A, E, R>,
+    ) => Effect.Effect<
+      A,
+      | E
+      | HtmlRenderFileError
+      | HtmlRenderFileNotFoundError
+      | HtmlRenderFileTooLargeError
+      | HtmlRenderPrepareError
+      | HtmlRenderStoreError,
+      R
+    >;
+    /**
+     * An HTML file the user added, ready for `publishDesign`. Fails for a page whose scripts size it
+     * by the window, which would make its frame grow forever.
+     */
+    readonly importDesign: (html: string) => Effect.Effect<string, HtmlRenderViewportHeightError>;
+    /** A saved design as its author wrote it. */
+    readonly readDesign: (
+      attachmentId: string,
+    ) => Effect.Effect<string, HtmlRenderDesignMissingError>;
+    /**
+     * A saved design as its author wrote it, with a screenshot. `asFile` writes a copy the caller
+     * may edit. A missing browser costs the picture, not the page an agent builds from.
+     */
+    readonly openDesign: (input: {
+      readonly attachmentId: string;
+      readonly width: number;
+      readonly asFile: boolean;
+    }) => Effect.Effect<
+      {
+        readonly page: { readonly path: string } | { readonly html: string };
+        readonly picture: HtmlPreview | { readonly error: string };
+      },
+      HtmlRenderDesignMissingError
+    >;
+    /** A picture of a saved design, for use outside the canvas. */
+    readonly designImage: (input: {
+      readonly attachmentId: string;
+      readonly width: number;
+      readonly scale: 1 | 2;
+    }) => Effect.Effect<HtmlPreview, HtmlRenderDesignMissingError | HtmlRenderBrowserFailure>;
     readonly preview: (
       input: HtmlRenderSource & {
         readonly threadId?: ThreadId | undefined;
@@ -257,11 +366,7 @@ export class HtmlRender extends Context.Service<
       | HtmlRenderFileNotFoundError
       | HtmlRenderFileTooLargeError
       | Exclude<HtmlRenderPrepareError, HtmlRenderImagesNotFoundError>
-      | PreviewBrowser.PreviewBrowserInstallError
-      | PreviewBrowser.PreviewBrowserInstallingError
-      | PreviewBrowser.PreviewBrowserUnsupportedError
-      | PreviewBrowserHost.PreviewBrowserHostError
-      | HeadlessChrome.HtmlRenderBrowserError
+      | HtmlRenderBrowserFailure
     >;
   }
 >()("t3/htmlRender/HtmlRender") {}
@@ -547,6 +652,9 @@ const MIN_PREVIEW_WIDTH = 240;
 const MAX_PREVIEW_WIDTH = 1_600;
 const MAX_CONCURRENT_BROWSERS = 2;
 const MEASURE_TIMEOUT = "6 seconds";
+/** Chrome cuts off a picture past this side, and the pixels keep one below about 160 MB of memory. */
+const MAX_IMAGE_SIDE = 16_384;
+const MAX_IMAGE_PIXELS = 40_000_000;
 
 // Measure the desktop width last so a slow text read cannot delay another page load.
 const MEASURE_WIDTHS = [
@@ -601,7 +709,7 @@ const make = Effect.gen(function* () {
     );
 
   const measure = Effect.fn("HtmlRender.measure")(
-    function* (html: string) {
+    function* (html: string, widths: ReadonlyArray<number> = MEASURE_WIDTHS) {
       const executable = yield* previewBrowser.installed;
       if (Option.isNone(executable)) return undefined;
       const heights: Array<readonly [number, number]> = [];
@@ -610,7 +718,7 @@ const make = Effect.gen(function* () {
           executable: executable.value,
           noSandbox,
           html,
-          widths: MEASURE_WIDTHS,
+          widths,
           onHeight: (width, height) => heights.push([width, height]),
           urlFragment: MEASURE_FRAGMENT,
         }).pipe(Effect.provideContext(services)),
@@ -619,7 +727,7 @@ const make = Effect.gen(function* () {
           duration: MEASURE_TIMEOUT,
           orElse: () => {
             // All widths can be ready while the optional text reply is still in flight.
-            if (heights.length === MEASURE_WIDTHS.length) return Effect.succeed("");
+            if (heights.length === widths.length) return Effect.succeed("");
             return Effect.fail(
               new HeadlessChrome.HtmlRenderBrowserError({
                 reason: `measuring took longer than ${MEASURE_TIMEOUT}`,
@@ -701,19 +809,147 @@ const make = Effect.gen(function* () {
     "path" in input ? readPageFile(input.path) : Effect.succeed(input.html);
 
   // The bootstrap goes in first so its head scan never runs over inlined image data.
-  const inline = (html: string, localImages: boolean) =>
-    inlineLocalImages(injectHtmlRenderBootstrap(html), localImages).pipe(
+  const inline = (html: string, localImages: boolean, options?: { readonly design: boolean }) =>
+    inlineLocalImages(injectHtmlRenderBootstrap(html, options), localImages).pipe(
       Effect.provideContext(services),
     );
 
-  const prepare = Effect.fn("HtmlRender.prepare")(function* (html: string, localImages: boolean) {
+  const prepare = Effect.fn("HtmlRender.prepare")(function* (
+    html: string,
+    localImages: boolean,
+    options?: { readonly design: boolean },
+  ) {
     yield* rejectViewportHeight(html);
-    const inlined = yield* inline(html, localImages);
+    const inlined = yield* inline(html, localImages, options);
     if (inlined.missing.length > 0) {
       return yield* new HtmlRenderImagesNotFoundError({ paths: inlined.missing });
     }
     return inlined.html;
   });
+
+  const pageFile = (owner: ThreadId | ProjectId) => {
+    // The `-html` id suffix makes the asset route serve it as a sandboxed text/html document.
+    const attachmentId = createAttachmentId(owner, "html");
+    const filePath =
+      attachmentId === null
+        ? null
+        : resolveAttachmentRelativePath({
+            attachmentsDir: config.attachmentsDir,
+            relativePath: `${attachmentId}.html`,
+          });
+    return attachmentId === null || filePath === null
+      ? Effect.fail(new HtmlRenderStoreError({ cause: new Error("Invalid thread or project id.") }))
+      : Effect.succeed({ attachmentId, filePath });
+  };
+
+  const saveText = (filePath: string, text: string | undefined) =>
+    text
+      ? fileSystem
+          .writeFileString(extractedTextPath(filePath), text)
+          .pipe(
+            Effect.catch((cause) =>
+              Effect.logWarning("Could not save HTML render text for Find.", { filePath, cause }),
+            ),
+          )
+      : Effect.void;
+
+  const publishDesign: HtmlRender["Service"]["publishDesign"] = Effect.fn(
+    "HtmlRender.publishDesign",
+  )(function* (input, save) {
+    const source = yield* readSource(input);
+    const prepared =
+      input.localImages === "ready"
+        ? injectHtmlRenderBootstrap(source, { design: true })
+        : yield* prepare(source, input.localImages, { design: true });
+    const html = input.fill === undefined ? prepared : yield* input.fill(prepared);
+    const { attachmentId, filePath } = yield* pageFile(input.owner);
+    // Clients without a canvas show the page in the thread, at any of the usual widths.
+    const widths = [input.width, ...MEASURE_WIDTHS.filter((width) => width !== input.width)];
+    // Only measuring can be interrupted: once `save` commits, the canvas needs the page file.
+    return yield* Effect.uninterruptibleMask((restore) =>
+      fileSystem.writeFileString(filePath, html).pipe(
+        Effect.mapError((cause) => new HtmlRenderStoreError({ cause })),
+        Effect.andThen(input.measure === false ? Effect.undefined : restore(measure(html, widths))),
+        Effect.tap((measured) => saveText(filePath, measured?.text)),
+        Effect.andThen((measured) => save({ attachmentId, heights: measured?.heights })),
+        Effect.onError(() => removeAttachmentFiles(fileSystem, filePath).pipe(Effect.ignore)),
+      ),
+    );
+  });
+
+  const captureDesign = Effect.fn("HtmlRender.captureDesign")(function* (
+    html: string,
+    width: number,
+    size?: { readonly scale: number; readonly maxHeight: number },
+  ) {
+    const executable = yield* previewBrowser.executable;
+    const screenshot = yield* launching(executable, (noSandbox) =>
+      HeadlessChrome.captureHtmlScreenshot({
+        executable,
+        noSandbox,
+        html,
+        width,
+        urlFragment: "",
+        appearance: "light",
+        ...size,
+      }).pipe(Effect.provideContext(services)),
+    );
+    return { ...screenshot, width } satisfies HtmlPreview;
+  });
+
+  // Agents edit these copies, so each read gets its own; they go when the server stops.
+  const copiesDirectory = yield* Effect.cached(
+    fileSystem
+      .makeTempDirectoryScoped({ prefix: "t3-designs-" })
+      .pipe(Effect.provideService(Scope.Scope, yield* Effect.scope)),
+  );
+  const missing = (cause?: unknown) =>
+    new HtmlRenderDesignMissingError(cause === undefined ? {} : { cause });
+  const readSaved = Effect.fnUntraced(function* (attachmentId: string) {
+    const file = resolveAttachmentPathById({
+      attachmentsDir: config.attachmentsDir,
+      attachmentId,
+    });
+    if (file === null) return yield* missing();
+    return yield* fileSystem.readFileString(file).pipe(Effect.mapError(missing));
+  });
+  const readDesign: HtmlRender["Service"]["readDesign"] = (attachmentId) =>
+    readSaved(attachmentId).pipe(Effect.map(stripDesignBootstrap));
+  const importDesign: HtmlRender["Service"]["importDesign"] = (html) => {
+    const page = viewportHeightsInPixels(
+      HTML_DOCUMENT_START.test(html)
+        ? html
+        : `<!doctype html>\n<html><head><meta charset="utf-8"></head><body>${html}</body></html>`,
+    );
+    return rejectViewportHeight(page).pipe(Effect.as(page));
+  };
+  const designImage: HtmlRender["Service"]["designImage"] = Effect.fn("HtmlRender.designImage")(
+    function* ({ attachmentId, width, scale }) {
+      const html = yield* readSaved(attachmentId);
+      const maxHeight = Math.floor(
+        Math.min(MAX_IMAGE_SIDE / scale, MAX_IMAGE_PIXELS / (width * scale * scale)),
+      );
+      return yield* captureDesign(html, width, { scale, maxHeight });
+    },
+  );
+  const openDesign: HtmlRender["Service"]["openDesign"] = Effect.fn("HtmlRender.openDesign")(
+    function* ({ attachmentId, width, asFile }) {
+      const saved = yield* readSaved(attachmentId);
+      const html = stripDesignBootstrap(saved);
+      const page = asFile
+        ? yield* copiesDirectory.pipe(
+            Effect.flatMap((directory) => fileSystem.makeTempDirectory({ directory })),
+            Effect.map((directory) => path.join(directory, "design.html")),
+            Effect.tap((copy) => fileSystem.writeFileString(copy, html)),
+            Effect.mapBoth({ onSuccess: (copy) => ({ path: copy }), onFailure: missing }),
+          )
+        : { html };
+      const picture = yield* captureDesign(saved, width).pipe(
+        Effect.catch((error) => Effect.succeed({ error: error.message })),
+      );
+      return { page, picture };
+    },
+  );
 
   const publish = Effect.fn("HtmlRender.publish")(function* (
     input: HtmlRenderSource & {
@@ -725,18 +961,7 @@ const make = Effect.gen(function* () {
   ) {
     const source = yield* readSource(input);
     const html = yield* prepare(source, input.localImages);
-    // The `-html` id suffix makes the asset route serve it as a sandboxed text/html document.
-    const attachmentId = createAttachmentId(input.threadId, "html");
-    const filePath =
-      attachmentId === null
-        ? null
-        : resolveAttachmentRelativePath({
-            attachmentsDir: config.attachmentsDir,
-            relativePath: `${attachmentId}.html`,
-          });
-    if (attachmentId === null || filePath === null) {
-      return yield* new HtmlRenderStoreError({ cause: new Error("Invalid thread id.") });
-    }
+    const { attachmentId, filePath } = yield* pageFile(input.threadId);
     const baseReference: HtmlRenderReference = {
       attachmentId,
       title: input.title.trim().slice(0, HTML_RENDER_MAX_TITLE_LENGTH) || "HTML",
@@ -746,18 +971,7 @@ const make = Effect.gen(function* () {
       Effect.mapError((cause) => new HtmlRenderStoreError({ cause })),
       Effect.uninterruptible,
       Effect.andThen(measure(html)),
-      Effect.tap((measured) =>
-        measured?.text
-          ? fileSystem.writeFileString(extractedTextPath(filePath), measured.text).pipe(
-              Effect.catch((cause) =>
-                Effect.logWarning("Could not save HTML render text for Find.", {
-                  attachmentId,
-                  cause,
-                }),
-              ),
-            )
-          : Effect.void,
-      ),
+      Effect.tap((measured) => saveText(filePath, measured?.text)),
       Effect.andThen((measured) => {
         const reference: HtmlRenderReference = {
           ...baseReference,
@@ -844,7 +1058,16 @@ const make = Effect.gen(function* () {
     } satisfies HtmlPreview;
   });
 
-  return HtmlRender.of({ prepare, publish, preview });
+  return HtmlRender.of({
+    prepare,
+    publish,
+    publishDesign,
+    importDesign,
+    readDesign,
+    openDesign,
+    designImage,
+    preview,
+  });
 });
 
 export const layer = Layer.effect(HtmlRender, make);

@@ -76,6 +76,7 @@ import {
   CornerLeftUpIcon,
   FileSearchIcon,
   FolderGit2Icon,
+  FrameIcon,
   FolderIcon,
   FolderPlusIcon,
   MessageSquareDashedIcon,
@@ -153,7 +154,9 @@ import {
   useEnvironmentProviders,
   useEnvironments,
   usePrimaryEnvironmentId,
+  useDesignsSupported,
 } from "../state/environments";
+import { designSearchForRoute } from "./design/designWorkspaceRoute";
 import {
   readVisibleThreadShells,
   useAnyEnvironmentHiding,
@@ -559,6 +562,7 @@ function OpenCommandPaletteDialog(props: {
           project.id === activeCopyThreadOrDraft.projectId,
       )
     : undefined;
+  const designsSupported = useDesignsSupported();
   const workflowsReachable = useWorkflowEnvironmentIds().length > 0;
   const serverConfigs = useServerConfigs();
   const activeThreadServerConfig = serverConfigs.get(
@@ -1807,6 +1811,21 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
+  if (activeThread != null && activeThreadServerConfig?.environment.capabilities.designs === true) {
+    const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
+    actionItems.push({
+      kind: "action",
+      value: "action:open-design-canvas",
+      searchTerms: ["design", "canvas", "mockup", "prototype", "ui", "variations", "panel"],
+      title: gt`Open design canvas`,
+      icon: <FrameIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "design.toggle",
+      run: async () => {
+        useRightPanelStore.getState().open(threadRef, "design");
+      },
+    });
+  }
+
   if (activeThread !== null && canShareActiveThreadWithGuest) {
     const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
     actionItems.push({
@@ -2040,6 +2059,28 @@ function OpenCommandPaletteDialog(props: {
       );
     },
   });
+
+  if (designsSupported) {
+    actionItems.push({
+      kind: "action",
+      value: "action:design",
+      searchTerms: [
+        "design",
+        "t3 design",
+        "canvas",
+        "screens",
+        "mockup",
+        "prototype",
+        "figma",
+        "ui",
+      ],
+      title: gt`Open T3 Design`,
+      icon: <FrameIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        await navigate({ to: "/design", search: designSearchForRoute(router) });
+      },
+    });
+  }
 
   if (workflowsReachable) {
     actionItems.push({

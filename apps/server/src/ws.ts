@@ -181,6 +181,8 @@ import * as CheckpointStore from "./checkpointing/CheckpointStore.ts";
 import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.ts";
 import * as ServerConfig from "./config.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
+import * as DesignCanvas from "./designCanvas.ts";
+import * as DesignPages from "./designPages.ts";
 import * as HomeWidgets from "./homeWidgets.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
@@ -3489,6 +3491,8 @@ const layerWsRpc = (
         const threadViewers = yield* ThreadViewers.ThreadViewers;
         const providerSessionManager = yield* ProviderSessionManager.ProviderSessionManagerV2;
         const scheduledTasks = yield* ScheduledTasks.ScheduledTaskService;
+        const designs = yield* DesignCanvas.DesignCanvasService;
+        const designPages = yield* DesignPages.DesignPages;
         const homeWidgets = yield* HomeWidgets.HomeWidgetService;
         const workflows = yield* Workflows.Workflows;
         const workflowDefinitions = yield* WorkflowRuntime.WorkflowDefinitions;
@@ -4082,6 +4086,27 @@ const layerWsRpc = (
             Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
               Effect.andThen(scheduledTasks.setEnabled(input)),
             ),
+          [WS_METHODS.designsSubscribe]: ({ projectId }) => designs.subscribe(projectId),
+          [WS_METHODS.designsUpdate]: ({ projectId, changes, pages }) =>
+            designs.update(projectId, { changes, pages }),
+          [WS_METHODS.designsCreate]: (input) =>
+            designPages.create(input).pipe(Effect.map((design) => ({ design }))),
+          [WS_METHODS.designsCapture]: (input) =>
+            designPages
+              .capture({ ...input, page: input.pageId })
+              .pipe(Effect.map((design) => ({ design }))),
+          [WS_METHODS.designsAddFile]: (input) =>
+            designPages.addFile(input).pipe(Effect.map((design) => ({ design }))),
+          [WS_METHODS.designsAddNote]: ({ x, y, ...input }) =>
+            designs.addNote({ ...input, at: { x, y } }).pipe(Effect.map((design) => ({ design }))),
+          [WS_METHODS.designsCopy]: (input) =>
+            designPages.copy(input).pipe(Effect.map((ids) => ({ ids }))),
+          [WS_METHODS.designsEdit]: (input) =>
+            designPages.edit(input).pipe(Effect.map((design) => ({ design }))),
+          [WS_METHODS.designsImage]: (input) => designPages.image(input),
+          [WS_METHODS.designsAddPage]: (input) =>
+            designs.addPage(input).pipe(Effect.map((page) => ({ page }))),
+          [WS_METHODS.designsAssign]: (input) => designs.assign(input),
           [WS_METHODS.homeWidgetsSubscribe]: (_input) => homeWidgets.subscribeList(),
           [WS_METHODS.homeWidgetsApplyEdits]: (input) =>
             Effect.annotateCurrentSpan({ "home_widget.id": input.id }).pipe(
@@ -5314,6 +5339,7 @@ export const makeWsRoute = <E, R>(
 export const layer = Layer.unwrap(
   Effect.gen(function* () {
     const serverBrowser = yield* ServerBrowser.ServerBrowser;
+    const designPages = yield* DesignPages.DesignPages;
     const serverSelfUpdate = yield* ServerSelfUpdate.ServerSelfUpdate;
     const refusedUpdates = yield* ServerSelfUpdate.RefusedUpdates;
     const providerMaintenanceRunner = yield* ProviderMaintenanceRunner.ProviderMaintenanceRunner;
@@ -5377,6 +5403,7 @@ export const layer = Layer.unwrap(
               Layer.provide(Layer.succeed(PeerLinks.PeerLinks, peerLinks)),
               Layer.provide(Layer.succeed(PeerLinkRequests.PeerLinkRequests, peerLinkRequests)),
               Layer.provide(Layer.succeed(PeerThreadRelay.PeerThreadRelay, peerThreadRelay)),
+              Layer.provide(Layer.succeed(DesignPages.DesignPages, designPages)),
               Layer.provide(Layer.succeed(PeerClientPairing.PeerClientPairing, peerClientPairing)),
               Layer.provide(Layer.succeed(ThreadHandoff.ThreadHandoff, threadHandoff)),
               Layer.provide(

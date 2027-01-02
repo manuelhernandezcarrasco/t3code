@@ -14,6 +14,7 @@ import {
   DesignAgent,
   type DesignAssignInput,
   type DesignCanvas,
+  type DesignCanvasUpdate,
   type DesignChange,
   DesignError,
   DesignFile,
@@ -34,6 +35,7 @@ import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
@@ -100,7 +102,7 @@ export class DesignCanvasService extends Context.Service<
     /** The project whose canvas a thread draws on. */
     readonly projectOf: (threadId: ThreadId) => Effect.Effect<ProjectId, DesignError>;
     readonly list: (projectId: ProjectId) => Effect.Effect<DesignCanvas, DesignError>;
-    readonly subscribe: (projectId: ProjectId) => Stream.Stream<DesignCanvas, DesignError>;
+    readonly subscribe: (projectId: ProjectId) => Stream.Stream<DesignCanvasUpdate, DesignError>;
     /** A design on any project's canvas, so another project can build it. */
     readonly get: (
       id: DesignId,
@@ -193,7 +195,18 @@ const noPage = (id: string) =>
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const random = yield* SecureRandom.SecureRandom;
-  const changes = yield* PubSub.unbounded<ProjectId>();
+  const changes = yield* PubSub.unbounded<{
+    readonly projectId: ProjectId;
+    /** Every design that changed, joined the canvas or left it. */
+    readonly designIds: ReadonlyArray<DesignId>;
+    /** Whether the screens that the design system is read from may be others now. */
+    readonly system: boolean;
+  }>();
+  const announce = (
+    projectId: ProjectId,
+    designIds: ReadonlyArray<DesignId>,
+    options?: { readonly system: boolean },
+  ) => PubSub.publish(changes, { projectId, designIds, system: options?.system === true });
 
   const orFail =
     (message: string) =>
@@ -347,37 +360,76 @@ const make = Effect.gen(function* () {
       ORDER BY created_at, z, design_id
     `.pipe(Effect.flatMap(decodeRows));
 
+  const readAgents = Effect.fnUntraced(function* (
+    projectId: ProjectId,
+    pages: ReadonlyArray<CanvasPage>,
+  ) {
+    const agents = yield* sql`
+      SELECT thread_id AS "threadId", page_id AS "pageId", design_ids AS "designIds", created_at AS "createdAt"
+      FROM design_agents WHERE project_id = ${projectId} ORDER BY created_at, thread_id
+    `.pipe(Effect.flatMap(decodeAgents));
+    if (agents.length === 0) return [];
+    const shown = yield* sql<{ readonly id: DesignId; readonly pageId: CanvasPageId }>`
+      SELECT design_id AS id, page_id AS "pageId" FROM designs
+      WHERE project_id = ${projectId} AND deleted_at IS NULL AND page_id IN (${livePageIds})
+    `;
+    const pageOf = new Map(shown.map(({ id, pageId }) => [id, pageId] as const));
+    // An agent whose only designs were deleted has not moved on to the whole page.
+    return agents.flatMap((agent) => {
+      const designIds = agent.designIds.filter((id) => pageOf.has(id));
+      const [latest] = designIds.slice(-1);
+      const pageId = latest === undefined ? agent.pageId : pageOf.get(latest);
+      return (designIds.length === 0 && agent.designIds.length > 0) ||
+        pageId === undefined ||
+        !pages.some(({ id }) => id === pageId)
+        ? []
+        : [{ ...agent, pageId, designIds }];
+    });
+  });
+
+  const readSystem = (projectId: ProjectId) =>
+    sql`
+      SELECT capture_tokens AS tokens FROM designs
+      WHERE project_id = ${projectId} AND deleted_at IS NULL AND capture_tokens IS NOT NULL
+        AND page_id IN (${livePageIds})
+    `.pipe(
+      Effect.flatMap(decodeTokens),
+      Effect.map((captures) => mergeDesignTokens(captures.map(({ tokens }) => tokens))),
+    );
+
   const list = Effect.fn("DesignCanvasService.list")(
     function* (projectId: ProjectId) {
       const rows = yield* readDesigns(sql`project_id = ${projectId}`);
       const pages = yield* readPages(projectId);
-      const agents = yield* sql`
-        SELECT thread_id AS "threadId", page_id AS "pageId", design_ids AS "designIds", created_at AS "createdAt"
-        FROM design_agents WHERE project_id = ${projectId} ORDER BY created_at, thread_id
-      `.pipe(Effect.flatMap(decodeAgents));
-      const captures = yield* sql`
-        SELECT capture_tokens AS tokens FROM designs
-        WHERE project_id = ${projectId} AND deleted_at IS NULL AND capture_tokens IS NOT NULL
-          AND page_id IN (${livePageIds})
-      `.pipe(Effect.flatMap(decodeTokens));
-      const pageOf = new Map(rows.map(({ id, pageId }) => [id, pageId] as const));
       return {
         projectId,
         pages,
         designs: rows.map(({ projectId: _projectId, ...design }) => design),
-        // An agent whose only designs were deleted has not moved on to the whole page.
-        agents: agents.flatMap((agent) => {
-          const designIds = agent.designIds.filter((id) => pageOf.has(id));
-          const [latest] = designIds.slice(-1);
-          const pageId = latest === undefined ? agent.pageId : pageOf.get(latest);
-          return (designIds.length === 0 && agent.designIds.length > 0) ||
-            pageId === undefined ||
-            !pages.some(({ id }) => id === pageId)
-            ? []
-            : [{ ...agent, pageId, designIds }];
-        }),
-        system: mergeDesignTokens(captures.map(({ tokens }) => tokens)),
+        agents: yield* readAgents(projectId, pages),
+        system: yield* readSystem(projectId),
       } satisfies DesignCanvas;
+    },
+    NodeSqliteClient.readOnly,
+    orFail("Could not read the design canvas."),
+  );
+
+  const readChanges = Effect.fn("DesignCanvasService.readChanges")(
+    function* (projectId: ProjectId, designIds: ReadonlyArray<DesignId>, system: boolean) {
+      const rows =
+        designIds.length === 0
+          ? []
+          : yield* readDesigns(
+              sql`project_id = ${projectId} AND ${sql.in("design_id", designIds)}`,
+            );
+      const found = new Set(rows.map(({ id }) => id));
+      const pages = yield* readPages(projectId);
+      return {
+        designs: rows.map(({ projectId: _projectId, ...design }) => design),
+        removed: designIds.filter((id) => !found.has(id)),
+        pages,
+        agents: yield* readAgents(projectId, pages),
+        ...(system ? { system: yield* readSystem(projectId) } : {}),
+      };
     },
     NodeSqliteClient.readOnly,
     orFail("Could not read the design canvas."),
@@ -388,13 +440,39 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         // Subscribe before reading so a change between the two is not lost.
         const subscription = yield* PubSub.subscribe(changes);
+        const canvas = yield* list(projectId);
+        let sent: Pick<DesignCanvas, "pages" | "agents"> = canvas;
+        // What a slow client has not been sent yet. The buffer below drops signals, never these.
+        const waiting = { designIds: new Set<DesignId>(), system: false };
+        const next = Effect.suspend(() => {
+          const { designIds, system } = { ...waiting, designIds: [...waiting.designIds] };
+          waiting.designIds.clear();
+          waiting.system = false;
+          return readChanges(projectId, designIds, system);
+        }).pipe(
+          Effect.map(({ pages, agents, ...changed }): DesignCanvasUpdate => {
+            const before = sent;
+            sent = { pages, agents };
+            return {
+              type: "changes",
+              ...changed,
+              ...(Equal.equals(pages, before.pages) ? {} : { pages }),
+              ...(Equal.equals(agents, before.agents) ? {} : { agents }),
+            };
+          }),
+        );
         return Stream.concat(
-          Stream.fromEffect(list(projectId)),
+          Stream.succeed<DesignCanvasUpdate>({ type: "canvas", canvas }),
           Stream.fromSubscription(subscription).pipe(
-            Stream.filter((changed) => changed === projectId),
-            // Each change sends the whole canvas, so a slow client needs only the newest.
+            Stream.filter((changed) => changed.projectId === projectId),
+            Stream.tap(({ designIds, system }) =>
+              Effect.sync(() => {
+                for (const id of designIds) waiting.designIds.add(id);
+                waiting.system ||= system;
+              }),
+            ),
             Stream.buffer({ capacity: 1, strategy: "sliding" }),
-            Stream.mapEffect(() => list(projectId)),
+            Stream.mapEffect(() => next),
           ),
         );
       }),
@@ -436,7 +514,7 @@ const make = Effect.gen(function* () {
         : writeAgent({ projectId, threadId, pageId, designIds, now })
     ).pipe(
       orFail("Could not update the canvas's agents."),
-      Effect.andThen(PubSub.publish(changes, projectId)),
+      Effect.andThen(announce(projectId, [])),
       Effect.asVoid,
       Effect.uninterruptible,
     );
@@ -564,7 +642,7 @@ const make = Effect.gen(function* () {
     // Uninterruptible so a cancelled request cannot commit without telling subscribers.
     return yield* sql.withTransaction(write).pipe(
       orFail("Could not save the design."),
-      Effect.tap(() => PubSub.publish(changes, projectId)),
+      Effect.tap(({ id }) => announce(projectId, [id], { system: input.capture !== undefined })),
       Effect.uninterruptible,
     );
   });
@@ -698,14 +776,30 @@ const make = Effect.gen(function* () {
         };
         yield* sql`UPDATE designs SET ${sql.update(fields)} WHERE design_id = ${id}`;
       }
+      const added: DesignId[] = [];
       for (const { pageId, ...note } of edits.notes ?? []) {
-        yield* insertNote({ projectId, pageId, note }, now);
+        added.push((yield* insertNote({ projectId, pageId, note }, now)).id);
       }
-      return { updatedAt: now };
+      // A page that goes or comes back takes what is on it along.
+      const turned = (edits.pages ?? []).flatMap(({ id, deleted }) =>
+        deleted === undefined ? [] : [id],
+      );
+      const along =
+        turned.length === 0
+          ? []
+          : yield* sql<{ readonly id: DesignId }>`
+              SELECT design_id AS id FROM designs
+              WHERE ${sql.in("page_id", turned)} AND deleted_at IS NULL
+            `;
+      return [...(edits.changes ?? []), ...along].map(({ id }) => id).concat(added);
     });
+    const system = [...(edits.changes ?? []), ...(edits.pages ?? [])].some(
+      ({ deleted }) => deleted !== undefined,
+    );
     return yield* sql.withTransaction(write).pipe(
       orFail("Could not update the design canvas."),
-      Effect.tap(() => PubSub.publish(changes, projectId)),
+      Effect.tap((designIds) => announce(projectId, designIds, { system })),
+      Effect.as({ updatedAt: now }),
       Effect.uninterruptible,
     );
   });
@@ -822,7 +916,7 @@ const make = Effect.gen(function* () {
     });
     return yield* sql.withTransaction(write).pipe(
       orFail("Could not copy the designs."),
-      Effect.tap(() => PubSub.publish(changes, projectId)),
+      Effect.tap((ids) => announce(projectId, ids)),
       Effect.uninterruptible,
     );
   });
@@ -833,7 +927,7 @@ const make = Effect.gen(function* () {
     const now = DateTime.formatIso(yield* DateTime.now);
     return yield* sql.withTransaction(insertNote(input, now)).pipe(
       orFail("Could not add the note."),
-      Effect.tap(() => PubSub.publish(changes, input.projectId)),
+      Effect.tap(({ id }) => announce(input.projectId, [id])),
       Effect.uninterruptible,
     );
   });
@@ -844,26 +938,29 @@ const make = Effect.gen(function* () {
     const write = Effect.gen(function* () {
       const pages = yield* storedPages(projectId, now);
       const page = yield* appendPage({ projectId, name, pages, now });
-      if (copyOf === undefined) return page;
+      if (copyOf === undefined) return { page, copies: [] };
       const source = pages.findIndex(({ id }) => id === copyOf);
       if (source === -1) return yield* noPage(copyOf);
       yield* orderPages(pages.map(({ id }) => id).toSpliced(source + 1, 0, page.id));
       const existing = yield* placedDesigns(projectId);
       const copied = existing.filter(({ pageId }) => pageId === copyOf);
       if (existing.length + copied.length > MAX_DESIGNS) return yield* tooManyDesigns();
+      const copies: DesignId[] = [];
       for (const { id } of copied) {
         const copy = yield* insertCopy({ id, projectId, pageId: page.id, now });
+        copies.push(copy);
         yield* sql`
           UPDATE designs SET (starred, locked, created_at) = (
             SELECT starred, locked, created_at FROM designs WHERE design_id = ${id}
           ) WHERE design_id = ${copy}
         `;
       }
-      return page;
+      return { page, copies };
     });
     return yield* sql.withTransaction(write).pipe(
       orFail("Could not add the page."),
-      Effect.tap(() => PubSub.publish(changes, projectId)),
+      Effect.tap(({ copies }) => announce(projectId, copies)),
+      Effect.map(({ page }) => page),
       Effect.uninterruptible,
     );
   });

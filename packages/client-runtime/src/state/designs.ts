@@ -1,6 +1,12 @@
-import type { CanvasPageChange, DesignCanvas, DesignChange } from "@t3tools/contracts/design";
+import {
+  applyCanvasUpdate,
+  type CanvasPageChange,
+  type DesignCanvas,
+  type DesignChange,
+} from "@t3tools/contracts/design";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import type * as Atom from "effect/reactivity/Atom";
+import * as Stream from "effect/Stream";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import {
@@ -17,6 +23,16 @@ export function createDesignEnvironmentAtoms<R, E>(
     canvas: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:designs:canvas",
       tag: WS_METHODS.designsSubscribe,
+      transform: (updates) =>
+        updates.pipe(
+          Stream.mapAccum(
+            (): DesignCanvas | null => null,
+            (canvas, update) => {
+              const next = applyCanvasUpdate(canvas, update);
+              return [next, next === null ? [] : [next]] as const;
+            },
+          ),
+        ),
     }),
     update: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:designs:update",

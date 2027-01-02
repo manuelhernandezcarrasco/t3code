@@ -160,6 +160,49 @@ export const DesignCanvas = Schema.Struct({
 });
 export type DesignCanvas = typeof DesignCanvas.Type;
 
+/** The whole canvas first, then only what changed, as a drag sends a change for every drop. */
+export const DesignCanvasUpdate = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("canvas"), canvas: DesignCanvas }),
+  Schema.Struct({
+    type: Schema.Literal("changes"),
+    /** New designs, and the whole of each one that changed. */
+    designs: ForwardCompatibleArray(Design),
+    removed: Schema.Array(DesignId),
+    // What is left out is as it was.
+    pages: Schema.optionalKey(DesignCanvas.fields.pages),
+    agents: Schema.optionalKey(DesignCanvas.fields.agents),
+    system: Schema.optionalKey(DesignCanvas.fields.system),
+  }),
+]);
+export type DesignCanvasUpdate = typeof DesignCanvasUpdate.Type;
+
+/** The order the server lists them in. */
+const inListOrder = (a: Design, b: Design) =>
+  a.createdAt !== b.createdAt
+    ? a.createdAt < b.createdAt
+      ? -1
+      : 1
+    : a.z - b.z || (a.id < b.id ? -1 : 1);
+
+/** Designs that did not change stay the same objects, so the canvas draws only the others again. */
+export function applyCanvasUpdate(
+  canvas: DesignCanvas | null,
+  update: DesignCanvasUpdate,
+): DesignCanvas | null {
+  if (update.type === "canvas") return update.canvas;
+  if (canvas === null) return null;
+  const { type: _type, designs, removed, ...rest } = update;
+  if (designs.length === 0 && removed.length === 0) return { ...canvas, ...rest };
+  const replaced = new Set([...designs.map(({ id }) => id), ...removed]);
+  return {
+    ...canvas,
+    ...rest,
+    designs: [...canvas.designs.filter(({ id }) => !replaced.has(id)), ...designs].sort(
+      inListOrder,
+    ),
+  };
+}
+
 export const DesignChange = Schema.Struct({
   id: DesignId,
   pageId: Schema.optionalKey(CanvasPageId.annotate({ description: "Move it to this page." })),

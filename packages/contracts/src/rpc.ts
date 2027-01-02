@@ -505,7 +505,7 @@ import {
   DesignAddNoteInput,
   DesignAddResult,
   DesignAssignInput,
-  DesignCanvas,
+  DesignCanvasUpdate,
   DesignCanvasInput,
   DesignCaptureInput,
   DesignCopyInput,
@@ -2760,7 +2760,7 @@ const WsScheduledTasksRotateWebhookTokenRpc = Rpc.make(
 
 const WsDesignsSubscribeRpc = Rpc.make(WS_METHODS.designsSubscribe, {
   payload: DesignCanvasInput,
-  success: DesignCanvas,
+  success: DesignCanvasUpdate,
   error: Schema.Union([DesignError, EnvironmentAuthorizationError]),
   stream: true,
 });

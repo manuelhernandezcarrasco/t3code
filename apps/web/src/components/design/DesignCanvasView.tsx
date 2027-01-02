@@ -8,7 +8,6 @@ import {
 } from "@t3tools/client-runtime/design-arrange";
 import {
   designIdsInside,
-  designRows,
   type DesignViewport,
   fitDesignViewport,
   isDrawnDesign,
@@ -48,15 +47,15 @@ import { observeResize } from "~/lib/observeResize";
 import { isElementOfAnyWindow } from "~/lib/ownerWindow";
 import { cn } from "~/lib/utils";
 import { readLocalApi } from "~/localApi";
-import { textDirection } from "~/textDirection";
 import { formatShortTimestamp } from "~/timestampFormat";
 
-import { Input } from "../ui/input";
 import { Spinner } from "../ui/spinner";
 import { designClipboardStore } from "./designClipboardStore";
+import { DesignDragOverlay } from "./DesignDragOverlay";
+import { createDesignDragStore, NO_DRAG } from "./designDragStore";
 import { DesignElementPanel } from "./DesignElementPanel";
 import { DesignFrame } from "./DesignFrame";
-import { DesignGuides } from "./DesignGuides";
+import { DesignGroupNames } from "./DesignGroupNames";
 import { DesignLayers } from "./DesignLayers";
 import { DesignPreview } from "./DesignPreview";
 import { DesignProperties } from "./DesignProperties";
@@ -93,7 +92,7 @@ type Gesture =
   | {
       readonly kind: "move";
       readonly from: Point;
-      readonly ids: ReadonlyArray<string>;
+      readonly ids: ReadonlySet<string>;
       readonly box: DesignBounds;
       readonly around: ReadonlyArray<DesignBounds>;
     }
@@ -135,6 +134,17 @@ const ARROWS: Readonly<Record<string, Point>> = {
 
 const NO_AGENTS: ReadonlyArray<DesignAgentView> = [];
 const NO_GUIDES: ReadonlyArray<DesignGuide> = [];
+
+/** The same lists until the agents change, so that frames can skip a render. */
+function agentsByDesign(
+  agents: ReadonlyArray<DesignAgentView>,
+): Readonly<Record<string, ReadonlyArray<DesignAgentView>>> {
+  const byDesign: Record<string, DesignAgentView[]> = {};
+  for (const agent of agents) {
+    for (const id of agent.designIds) (byDesign[id] ??= []).push(agent);
+  }
+  return byDesign;
+}
 
 const gap = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
 const between = (a: Point, b: Point): Point => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
@@ -242,6 +252,7 @@ export function DesignCanvasView(props: {
   const { files, page, pageActions, source, viewport, workspace } = props;
   const { canEdit, environmentId, pages } = source;
   const designs = source.designs.filter(({ pageId }) => pageId === page.id);
+  const agentsOf = agentsByDesign(workspace?.agents ?? NO_AGENTS);
   const uploads = files.uploads.filter(({ pageId }) => pageId === page.id);
   const filesRef = useRef<HTMLInputElement>(null);
   const [dropping, setDropping] = useState(false);
@@ -259,17 +270,10 @@ export function DesignCanvasView(props: {
   const [previewing, setPreviewing] = useState<string | null>(null);
   const [helping, setHelping] = useState(false);
   const [heights, setHeights] = useState<Readonly<Record<string, number>>>({});
-  const [moving, setMoving] = useState<{
-    readonly ids: ReadonlyArray<string>;
-    readonly by: Point;
-    /** Leaves the originals where they are. */
-    readonly copy: boolean;
-  } | null>(null);
-  const [resizing, setResizing] = useState<{ id: string; width: number } | null>(null);
-  const [guides, setGuides] = useState(NO_GUIDES);
+  const [drag] = useState(createDesignDragStore);
+  const dragging = useStore(drag, ({ moving, resizing }) => moving !== null || resizing !== null);
   /** The design under the pointer while Alt is held, to measure to. */
   const [measuring, setMeasuring] = useState<string | null>(null);
-  const [marquee, setMarquee] = useState<DesignBounds | null>(null);
   const gesture = useRef<Gesture | null>(null);
   const pointers = useRef(new Map<number, Point>());
   const nudge = useRef<Point | null>(null);
@@ -281,19 +285,15 @@ export function DesignCanvasView(props: {
 
   const placed = designs.map((design): PlacedDesign => {
     const revision = shownDesignRevision(design);
-    const by =
-      moving !== null && !moving.copy && moving.ids.includes(design.id)
-        ? moving.by
-        : { x: 0, y: 0 };
-    const width = resizing?.id === design.id ? resizing.width : design.width;
+    const { width } = design;
     const attachmentId = revision?.attachmentId ?? "";
     return {
       id: design.id,
       group: design.group,
       design,
       attachmentId,
-      x: design.x + by.x,
-      y: design.y + by.y,
+      x: design.x,
+      y: design.y,
       width,
       height:
         design.note === null
@@ -705,7 +705,7 @@ export function DesignCanvasView(props: {
     const by = nudge.current;
     if (by === null) return;
     nudge.current = null;
-    setMoving(null);
+    drag.setState(NO_DRAG);
     moveBy(by);
   };
   const travel = useStableCallback((by: "undo" | "redo") => {
@@ -739,10 +739,7 @@ export function DesignCanvasView(props: {
         middle: between(first, second),
         start: { x, y, zoom },
       };
-      setMoving(null);
-      setGuides(NO_GUIDES);
-      setMarquee(null);
-      return;
+      return drag.setState(NO_DRAG);
     }
     const resizeHandle =
       isElementOfAnyWindow(event.target) && event.target.closest("[data-design-resize]") !== null;
@@ -821,10 +818,12 @@ export function DesignCanvasView(props: {
         const snapped = free
           ? { width: wanted, guides: NO_GUIDES }
           : snapDesignWidth({ ...box, width: wanted }, others, SNAP_PX / viewport.getState().zoom);
-        setGuides(snapped.guides);
-        return setResizing({
-          id: box.id,
-          width: Math.min(DESIGN_MAX_WIDTH, Math.max(least, snapped.width)),
+        return drag.setState({
+          guides: snapped.guides,
+          resizing: {
+            id: box.id,
+            width: Math.min(DESIGN_MAX_WIDTH, Math.max(least, snapped.width)),
+          },
         });
       }
       case "press": {
@@ -851,7 +850,7 @@ export function DesignCanvasView(props: {
         gesture.current = {
           kind: "move",
           from,
-          ids: moved.map(({ id }) => id),
+          ids: new Set(moved.map(({ id }) => id)),
           box: designBounds(moved),
           around: placed.filter(({ id }) => seen.includes(id) && !moved.some((m) => m.id === id)),
         };
@@ -873,24 +872,26 @@ export function DesignCanvasView(props: {
               current.around,
               SNAP_PX / viewport.getState().zoom,
             );
-        setGuides(
-          snapped.guides.filter(({ axis, distance }) =>
+        return drag.setState({
+          guides: snapped.guides.filter(({ axis, distance }) =>
             straight === null ? true : distance ? axis === straight : axis !== straight,
           ),
-        );
-        return setMoving({
-          ids: current.ids,
-          by: {
-            x: by.x + (straight === "y" ? 0 : snapped.x),
-            y: by.y + (straight === "x" ? 0 : snapped.y),
+          moving: {
+            ids: current.ids,
+            by: {
+              x: by.x + (straight === "y" ? 0 : snapped.x),
+              y: by.y + (straight === "x" ? 0 : snapped.y),
+            },
+            copy: event.altKey,
           },
-          copy: event.altKey,
         });
       }
       case "marquee": {
         const area = boxBetween(current.from, onCanvas(at));
-        setMarquee(area);
-        return select([...new Set([...current.kept, ...designIdsInside(placed, area)])]);
+        drag.setState({ marquee: area });
+        const ids = [...new Set([...current.kept, ...designIdsInside(placed, area)])];
+        if (ids.join() !== selection.join()) select(ids);
+        return;
       }
     }
   };
@@ -898,10 +899,8 @@ export function DesignCanvasView(props: {
     pointers.current.delete(event.pointerId);
     const current = gesture.current;
     gesture.current = null;
-    setMoving(null);
-    setResizing(null);
-    setMarquee(null);
-    setGuides(NO_GUIDES);
+    const { moving, resizing } = drag.getState();
+    drag.setState(NO_DRAG);
     if (current === null || !committed) return;
     if (current.kind === "pan" && current.tap !== null) {
       select(current.tap === "" ? [] : [current.tap]);
@@ -925,7 +924,7 @@ export function DesignCanvasView(props: {
       if (moving.copy) {
         const { box } = current;
         void actions.copyOnto(
-          designs.filter(({ id }) => moving.ids.includes(id)),
+          designs.filter(({ id }) => moving.ids.has(id)),
           { at: { x: box.x + moving.by.x, y: box.y + moving.by.y } },
         );
       } else moveBy(moving.by);
@@ -1009,7 +1008,8 @@ export function DesignCanvasView(props: {
         y: (nudge.current?.y ?? 0) + way.y * distance,
       };
       nudge.current = by;
-      setMoving({ ids: actions.movable.map(({ id }) => id), by, copy: false });
+      const ids = new Set(actions.movable.map(({ id }) => id));
+      drag.setState({ moving: { ids, by, copy: false } });
       viewport.setState({ fitted: false });
       return;
     }
@@ -1249,6 +1249,11 @@ export function DesignCanvasView(props: {
     if (source.designs.some((design) => design.id === id)) pageActions.reveal([id]);
   });
 
+  const onLayer = useStableCallback((design: Design, { add }: { readonly add: boolean }) => {
+    if (add && design.pageId === page.id) select([...new Set([...selection, design.id])]);
+    else pageActions.reveal([design.id], { gently: true });
+  });
+
   const measured = placed.find(({ id }) => id === measuring);
   const elementBox = (id: string, { rect }: DesignElement) => {
     const frame = placed.find((design) => design.id === id);
@@ -1404,6 +1409,7 @@ export function DesignCanvasView(props: {
                 y={y}
                 width={width}
                 height={height}
+                drag={drag}
                 live={live.has(design.id)}
                 reload={tools.reloads[design.id] ?? 0}
                 selected={selection.includes(design.id)}
@@ -1427,10 +1433,7 @@ export function DesignCanvasView(props: {
                 onRename={onRename}
                 onHeight={onHeight}
                 onEscape={onEscape}
-                agents={
-                  workspace?.agents.filter(({ designIds }) => designIds.includes(design.id)) ??
-                  NO_AGENTS
-                }
+                agents={agentsOf[design.id] ?? NO_AGENTS}
               />
             ))}
           </div>
@@ -1456,77 +1459,14 @@ export function DesignCanvasView(props: {
               </span>
             </div>
           ))}
-          {designRows(placed).map((row) => (
-            <div key={row.group} className="absolute size-0" style={{ left: row.x, top: row.y }}>
-              <div
-                className="absolute bottom-0 left-0 origin-bottom-left pb-7 group-data-far/canvas:pb-1"
-                style={{ transform: "scale(var(--design-scale))" }}
-              >
-                {renamingGroup === row.group ? (
-                  <span className="block w-48">
-                    <Input
-                      size="sm"
-                      autoFocus
-                      aria-label={gt`Group name`}
-                      defaultValue={row.group}
-                      maxLength={80}
-                      onFocus={(event) => event.currentTarget.select()}
-                      onPointerDown={(event) => event.stopPropagation()}
-                      onBlur={(event) => renameGroup(row.group, event.currentTarget.value)}
-                      onKeyDown={(event) => {
-                        event.stopPropagation();
-                        if (event.key === "Enter") event.currentTarget.blur();
-                        if (event.key === "Escape") renameGroup(row.group, null);
-                      }}
-                    />
-                  </span>
-                ) : (
-                  <span
-                    data-design-group={row.group}
-                    className={cn(
-                      "whitespace-nowrap font-semibold text-sm",
-                      row.ids.every((id) => selection.includes(id))
-                        ? "text-info-foreground"
-                        : "text-foreground",
-                    )}
-                    dir={textDirection(row.group)}
-                  >
-                    {row.group}
-                  </span>
-                )}
-              </div>
-            </div>
-          ))}
-          {moving?.copy === true
-            ? placed
-                .filter(({ id }) => moving.ids.includes(id))
-                .map(({ id, x, y, width, height }) => (
-                  <div
-                    key={id}
-                    className="pointer-events-none absolute bg-info/10 outline outline-info"
-                    style={{
-                      left: x + moving.by.x,
-                      top: y + moving.by.y,
-                      width,
-                      height,
-                      outlineWidth: "calc(2px * var(--design-scale))",
-                    }}
-                  />
-                ))
-            : null}
-          <DesignGuides guides={moving === null && resizing === null ? distances : guides} />
-          {marquee === null ? null : (
-            <div
-              className="pointer-events-none absolute bg-info/10 outline outline-info"
-              style={{
-                outlineWidth: "var(--design-scale)",
-                left: marquee.x,
-                top: marquee.y,
-                width: marquee.width,
-                height: marquee.height,
-              }}
-            />
-          )}
+          <DesignGroupNames
+            drag={drag}
+            placed={placed}
+            selection={selection}
+            renaming={renamingGroup}
+            onRename={renameGroup}
+          />
+          <DesignDragOverlay drag={drag} placed={placed} distances={distances} />
         </div>
       </div>
       {dropping ? (
@@ -1542,9 +1482,7 @@ export function DesignCanvasView(props: {
         </div>
       ) : null}
       <div className="@container pointer-events-none absolute inset-x-0 bottom-0 flex flex-col items-center gap-2 p-3 *:pointer-events-auto">
-        {canEdit &&
-        (workspace !== undefined ||
-          (selected.length > 0 && moving === null && resizing === null)) ? (
+        {canEdit && (workspace !== undefined || (selected.length > 0 && !dragging)) ? (
           <DesignRequestBar
             // What is typed on T3 Design stays while the user picks what it is about.
             key={
@@ -1610,12 +1548,8 @@ export function DesignCanvasView(props: {
               designs={source.designs}
               selection={selection}
               searchRef={searchRef}
-              onSelect={(design, { add }) =>
-                add && design.pageId === page.id
-                  ? select([...new Set([...selection, design.id])])
-                  : pageActions.reveal([design.id], { gently: true })
-              }
-              onOpen={(design) => pageActions.reveal([design.id])}
+              onSelect={onLayer}
+              onOpen={onOpenDesign}
             />
           )}
           {workspace.agentsList}

@@ -1,10 +1,16 @@
 import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  applyCanvasUpdate,
+  type DesignCanvas as DesignCanvasState,
+  type DesignCanvasUpdate,
+} from "@t3tools/contracts/design";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -52,6 +58,13 @@ it.layer(layer)("DesignCanvasService", (it) => {
       const subscribed = yield* Deferred.make<void>();
       const seen = yield* designs.subscribe(projectId).pipe(
         Stream.tap(() => Deferred.succeed(subscribed, undefined)),
+        Stream.mapAccum(
+          (): DesignCanvasState | null => null,
+          (canvas, update) => {
+            const next = applyCanvasUpdate(canvas, update);
+            return [next, next === null ? [] : [next]] as const;
+          },
+        ),
         Stream.takeUntil((canvas) => canvas.designs.length === 3),
         Stream.runLast,
         Effect.forkChild,
@@ -91,6 +104,92 @@ it.layer(layer)("DesignCanvasService", (it) => {
       assert.deepStrictEqual(yield* working, { one: [] });
       yield* designs.assign({ projectId, threadId: one, pageId, designIds: null });
       assert.deepStrictEqual(yield* working, {});
+    }),
+  );
+
+  it.effect("sends only what changed, which adds up to the canvas that list gives", () =>
+    Effect.gen(function* () {
+      const designs = yield* DesignCanvas.DesignCanvasService;
+      const projectId = ProjectId.make("followed");
+      const draw = (title: string, threadId: string | null = null) =>
+        designs.save({ projectId, title, ...page(title, threadId) });
+      const one = yield* draw("One");
+      const two = yield* draw("Two", "drawer");
+      const updates = yield* Queue.unbounded<DesignCanvasUpdate>();
+      // Takes the next update only once the last one was read, as a slow client would.
+      const ready = yield* Queue.unbounded<void>();
+      yield* designs.subscribe(projectId).pipe(
+        Stream.runForEach((update) =>
+          Queue.offer(updates, update).pipe(Effect.andThen(Queue.take(ready))),
+        ),
+        Effect.forkScoped,
+      );
+      let canvas = applyCanvasUpdate(null, yield* Queue.take(updates));
+      const follow = Effect.gen(function* () {
+        yield* Queue.offer(ready, undefined);
+        const update = yield* Queue.take(updates);
+        canvas = applyCanvasUpdate(canvas, update);
+        return update;
+      });
+      const followed = Effect.fnUntraced(function* (ids: ReadonlyArray<string>) {
+        const update = yield* follow;
+        assert.strictEqual(update.type, "changes");
+        if (update.type !== "changes") return [];
+        assert.sameMembers([...update.designs.map(({ id }) => id), ...update.removed], [...ids]);
+        assert.deepStrictEqual(canvas, yield* designs.list(projectId));
+        return Object.keys(update).sort();
+      });
+
+      const still = canvas?.designs.find(({ id }) => id === two.id);
+      yield* designs.update(projectId, { changes: [{ id: one.id, x: 7, y: 9 }] });
+      assert.deepStrictEqual(yield* followed([one.id]), ["designs", "removed", "type"]);
+      assert.strictEqual(
+        canvas?.designs.find(({ id }) => id === two.id),
+        still,
+      );
+
+      const other = yield* designs.addPage({ projectId, name: "Copy", copyOf: one.pageId });
+      const copies = (yield* designs.list(projectId)).designs.flatMap(({ id, pageId }) =>
+        pageId === other.id ? [id] : [],
+      );
+      assert.lengthOf(copies, 2);
+      yield* followed(copies);
+      yield* designs.update(projectId, { pages: [{ id: other.id, deleted: true }] });
+      yield* followed(copies);
+      yield* designs.update(projectId, { pages: [{ id: other.id, deleted: false }] });
+      yield* followed(copies);
+
+      const tokens = { colors: [], type: [], radii: [{ value: "8px", uses: 1 }], shadows: [] };
+      const captured = yield* designs.save({
+        projectId,
+        title: "Captured",
+        ...page("captured"),
+        capture: { url: "http://localhost:3000/", tokens },
+      });
+      yield* followed([captured.id]);
+      assert.deepStrictEqual(canvas?.system?.radii, tokens.radii);
+      yield* designs.update(projectId, { changes: [{ id: captured.id, deleted: true }] });
+      yield* followed([captured.id]);
+      assert.isNull(canvas?.system);
+
+      // All of these come before the client asks again, and none may be lost.
+      yield* designs.update(projectId, { changes: [{ id: one.id, title: "Uno" }] });
+      yield* designs.update(projectId, { changes: [{ id: two.id, deleted: true }] });
+      const note = yield* designs.addNote({
+        projectId,
+        pageId: one.pageId,
+        note: { text: "Hi", color: "blue" },
+      });
+      yield* designs.assign({
+        projectId,
+        threadId: ThreadId.make("helper"),
+        pageId: one.pageId,
+        designIds: [one.id],
+      });
+      while (!canvas?.designs.some(({ id }) => id === note.id) || canvas.agents.length !== 1) {
+        yield* follow;
+      }
+      assert.deepStrictEqual(canvas, yield* designs.list(projectId));
     }),
   );
 

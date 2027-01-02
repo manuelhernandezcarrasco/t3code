@@ -1,9 +1,19 @@
 import { T, useGT } from "gt-react";
+import { use } from "react";
 
 import { isMacPlatform } from "~/lib/utils";
 
-import { Dialog, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "../ui/dialog";
+import { Button } from "../ui/button";
+import {
+  Dialog,
+  DialogFooter,
+  DialogHeader,
+  DialogPanel,
+  DialogPopup,
+  DialogTitle,
+} from "../ui/dialog";
 import { Kbd, KbdGroup } from "../ui/kbd";
+import { ReplayDesignTourContext } from "./DesignTour";
 
 /** Every key the canvas answers to. */
 export function DesignShortcuts(props: {
@@ -12,6 +22,7 @@ export function DesignShortcuts(props: {
   readonly onClose: () => void;
 }) {
   const gt = useGT();
+  const replayTour = use(ReplayDesignTourContext);
   const mac = isMacPlatform(navigator.platform);
   const mod = mac ? "⌘" : "Ctrl";
   const alt = mac ? "⌥" : "Alt";
@@ -114,6 +125,19 @@ export function DesignShortcuts(props: {
               ))}
           </div>
         </DialogPanel>
+        {replayTour === null ? null : (
+          <DialogFooter variant="bare">
+            <Button
+              variant="outline"
+              onClick={() => {
+                props.onClose();
+                replayTour();
+              }}
+            >
+              <T>Take the tour again</T>
+            </Button>
+          </DialogFooter>
+        )}
       </DialogPopup>
     </Dialog>
   );

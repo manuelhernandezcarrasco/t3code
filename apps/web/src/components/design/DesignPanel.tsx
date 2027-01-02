@@ -23,6 +23,7 @@ import { useRightPanelStore } from "~/rightPanelStore";
 import { CanvasPageMenu } from "./CanvasPageList";
 import { DesignCanvasView } from "./DesignCanvasView";
 import { DesignEmptyState } from "./DesignEmptyState";
+import { DesignTour } from "./DesignTour";
 import { designViewportStore } from "./designViewportStore";
 import { useCanvasPages } from "./useCanvasPages";
 import { useDesignCanvas } from "./useDesignCanvas";
@@ -77,39 +78,48 @@ export function DesignPanel(props: {
       null,
     );
   };
-  const openWorkspace = () =>
-    void navigate({ to: "/design", search: { env: environmentId, project: projectId } });
+  const openWorkspace = (view?: "app") =>
+    void navigate({ to: "/design", search: { env: environmentId, project: projectId, view } });
 
-  if (page === null || (designs.length === 0 && pages.length === 1)) {
-    return (
-      <DesignEmptyState
-        loading={loading}
-        error={error}
-        canEdit={canEdit}
-        onWrite={write}
-        onOpenWorkspace={openWorkspace}
-      />
-    );
-  }
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col">
-      <DesignCanvasView
-        source={source}
-        viewport={designViewportStore(environmentId, page.id)}
-        page={page}
-        pageActions={pageActions}
-        files={files}
-        onComment={ask}
-        onVariations={(design, options) =>
-          ask([design], null, designVariationsRequest(design, options))
-        }
-        onBuild={(chosen, note) => ask(chosen, null, designBuildRequest(chosen, note))}
-        onNew={() => write(`Draw a new design on the design canvas page "${page.name}": `)}
-        onOpenWorkspace={openWorkspace}
-      />
-      <div className="absolute top-3 left-3">
-        <CanvasPageMenu pages={pages} designs={designs} canEdit={canEdit} actions={pageActions} />
-      </div>
-    </div>
+    <DesignTour
+      enabled={canEdit && !loading && error === null}
+      onOpenApp={() => openWorkspace("app")}
+    >
+      {page === null || (designs.length === 0 && pages.length === 1) ? (
+        <DesignEmptyState
+          loading={loading}
+          error={error}
+          canEdit={canEdit}
+          onWrite={write}
+          onOpenWorkspace={() => openWorkspace()}
+        />
+      ) : (
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          <DesignCanvasView
+            source={source}
+            viewport={designViewportStore(environmentId, page.id)}
+            page={page}
+            pageActions={pageActions}
+            files={files}
+            onComment={ask}
+            onVariations={(design, options) =>
+              ask([design], null, designVariationsRequest(design, options))
+            }
+            onBuild={(chosen, note) => ask(chosen, null, designBuildRequest(chosen, note))}
+            onNew={() => write(`Draw a new design on the design canvas page "${page.name}": `)}
+            onOpenWorkspace={() => openWorkspace()}
+          />
+          <div className="absolute top-3 left-3">
+            <CanvasPageMenu
+              pages={pages}
+              designs={designs}
+              canEdit={canEdit}
+              actions={pageActions}
+            />
+          </div>
+        </div>
+      )}
+    </DesignTour>
   );
 }

@@ -34,7 +34,7 @@ Copy designs with `mod+c`, open another page or another project, and paste with 
 - **Keep together**: `mod+g` groups the selection under a name. Click the name to select the whole group.
 - **Lock**: A locked design stays put, for you and for agents, while you work around it.
 
-Press `?` on the canvas for every shortcut.
+Press `?` on the canvas for every shortcut, and to take the tour again.
 
 ## Edit a page by hand
 

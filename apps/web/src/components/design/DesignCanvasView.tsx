@@ -271,7 +271,11 @@ export function DesignCanvasView(props: {
   const [helping, setHelping] = useState(false);
   const [heights, setHeights] = useState<Readonly<Record<string, number>>>({});
   const [drag] = useState(createDesignDragStore);
-  const dragging = useStore(drag, ({ moving, resizing }) => moving !== null || resizing !== null);
+  // T3 Design shows the same while something is dragged, so it does not draw again for that.
+  const dragging = useStore(
+    drag,
+    ({ moving, resizing }) => workspace === undefined && (moving !== null || resizing !== null),
+  );
   /** The design under the pointer while Alt is held, to measure to. */
   const [measuring, setMeasuring] = useState<string | null>(null);
   const gesture = useRef<Gesture | null>(null);
@@ -705,7 +709,7 @@ export function DesignCanvasView(props: {
     const by = nudge.current;
     if (by === null) return;
     nudge.current = null;
-    drag.setState(NO_DRAG);
+    drag.setState({ moving: null });
     moveBy(by);
   };
   const travel = useStableCallback((by: "undo" | "redo") => {
@@ -739,7 +743,7 @@ export function DesignCanvasView(props: {
         middle: between(first, second),
         start: { x, y, zoom },
       };
-      return drag.setState(NO_DRAG);
+      return drag.setState(NO_DRAG, true);
     }
     const resizeHandle =
       isElementOfAnyWindow(event.target) && event.target.closest("[data-design-resize]") !== null;
@@ -900,7 +904,7 @@ export function DesignCanvasView(props: {
     const current = gesture.current;
     gesture.current = null;
     const { moving, resizing } = drag.getState();
-    drag.setState(NO_DRAG);
+    drag.setState(NO_DRAG, true);
     if (current === null || !committed) return;
     if (current.kind === "pan" && current.tap !== null) {
       select(current.tap === "" ? [] : [current.tap]);

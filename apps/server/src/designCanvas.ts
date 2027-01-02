@@ -368,10 +368,11 @@ const make = Effect.gen(function* () {
       SELECT thread_id AS "threadId", page_id AS "pageId", design_ids AS "designIds", created_at AS "createdAt"
       FROM design_agents WHERE project_id = ${projectId} ORDER BY created_at, thread_id
     `.pipe(Effect.flatMap(decodeAgents));
-    if (agents.length === 0) return [];
+    const assigned = [...new Set(agents.flatMap(({ designIds }) => designIds))];
     const shown = yield* sql<{ readonly id: DesignId; readonly pageId: CanvasPageId }>`
       SELECT design_id AS id, page_id AS "pageId" FROM designs
-      WHERE project_id = ${projectId} AND deleted_at IS NULL AND page_id IN (${livePageIds})
+      WHERE ${sql.in("design_id", assigned)} AND project_id = ${projectId}
+        AND deleted_at IS NULL AND page_id IN (${livePageIds})
     `;
     const pageOf = new Map(shown.map(({ id, pageId }) => [id, pageId] as const));
     // An agent whose only designs were deleted has not moved on to the whole page.
@@ -441,7 +442,7 @@ const make = Effect.gen(function* () {
         // Subscribe before reading so a change between the two is not lost.
         const subscription = yield* PubSub.subscribe(changes);
         const canvas = yield* list(projectId);
-        let sent: Pick<DesignCanvas, "pages" | "agents"> = canvas;
+        let sent: Pick<DesignCanvas, "pages" | "agents" | "system"> = canvas;
         // What a slow client has not been sent yet. The buffer below drops signals, never these.
         const waiting = { designIds: new Set<DesignId>(), system: false };
         const next = Effect.suspend(() => {
@@ -450,15 +451,18 @@ const make = Effect.gen(function* () {
           waiting.system = false;
           return readChanges(projectId, designIds, system);
         }).pipe(
-          Effect.map(({ pages, agents, ...changed }): DesignCanvasUpdate => {
+          Effect.map(({ designs, removed, ...now }): ReadonlyArray<DesignCanvasUpdate> => {
             const before = sent;
-            sent = { pages, agents };
-            return {
-              type: "changes",
-              ...changed,
+            sent = { ...before, ...now };
+            const { pages, agents, system } = sent;
+            const shared = {
               ...(Equal.equals(pages, before.pages) ? {} : { pages }),
               ...(Equal.equals(agents, before.agents) ? {} : { agents }),
+              ...(Equal.equals(system, before.system) ? {} : { system }),
             };
+            // An earlier read can have taken what this signal was for.
+            const isEmpty = designs.length + removed.length + Object.keys(shared).length === 0;
+            return isEmpty ? [] : [{ type: "changes", designs, removed, ...shared }];
           }),
         );
         return Stream.concat(
@@ -473,6 +477,7 @@ const make = Effect.gen(function* () {
             ),
             Stream.buffer({ capacity: 1, strategy: "sliding" }),
             Stream.mapEffect(() => next),
+            Stream.flattenIterable,
           ),
         );
       }),

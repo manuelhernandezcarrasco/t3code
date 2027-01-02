@@ -19,7 +19,7 @@ export function DesignGroupNames(props: {
 }) {
   const gt = useGT();
   const { onRename, placed, renaming } = props;
-  const moving = useStore(props.drag, (drag) => drag.moving);
+  const moving = useStore(props.drag, ({ moving }) => (moving?.copy ? null : moving));
   const boxes = placed.map((box) => {
     const by = dragOffset({ moving }, box.id);
     return by === null ? box : { ...box, x: box.x + by.x, y: box.y + by.y };
